@@ -120,12 +120,9 @@ struct ChatBar: View {
 
     var placeholder: String {
         if !model.apiBound { return "请绑定 API，点击这里设置" }
-        if focused, input.isEmpty {
-            if let s = suggestion { return s }
-            if model.selection.count == 1, model.primarySelection?.preview != nil { return "正在看这张照片…" }
-        }
+        if focused, input.isEmpty, let s = suggestion { return s }
         if model.selection.count > 1 { return "描述想要的效果，会作用于选中的 \(model.selection.count) 张…" }
-        return "描述想要的效果，例如「暖一点，秋天胶片感」"
+        return "描述想要的效果"
     }
 
     /// Changes when a new photo is shown, its preview first arrives, the API is
