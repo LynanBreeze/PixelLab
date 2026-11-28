@@ -1,6 +1,6 @@
 import Foundation
 
-struct CurvePoint: Equatable, Hashable, Sendable {
+struct CurvePoint: Equatable, Hashable, Sendable, Codable {
     var x: Double
     var y: Double
     static let identity = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
@@ -14,20 +14,20 @@ enum Channel: Int, CaseIterable, Identifiable, Sendable {
 
 /// Five-point levels like Photos: black, shadows, midtones, highlights, white.
 /// Each input handle maps to the output handle with the same index.
-struct Levels: Equatable, Hashable, Sendable {
+struct Levels: Equatable, Hashable, Sendable, Codable {
     static let stops = [0.0, 0.25, 0.5, 0.75, 1.0]
     var input = Levels.stops
     var output = Levels.stops
     var isIdentity: Bool { self == Levels() }
 }
 
-struct HSLAdjust: Equatable, Hashable, Sendable {
+struct HSLAdjust: Equatable, Hashable, Sendable, Codable {
     var hue = 0.0, saturation = 0.0, luminance = 0.0, range = 1.0
     var isIdentity: Bool { hue == 0 && saturation == 0 && luminance == 0 }
 }
 
 /// Curves, levels and selective color. Baked into one 3D LUT per change.
-struct ColorGrade: Equatable, Hashable, Sendable {
+struct ColorGrade: Equatable, Hashable, Sendable, Codable {
     var curves = Array(repeating: CurvePoint.identity, count: 4)   // indexed by Channel
     var levels = Array(repeating: Levels(), count: 4)
     var selective = Array(repeating: HSLAdjust(), count: 6)        // R Y G C B M

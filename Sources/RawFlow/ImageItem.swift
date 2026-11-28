@@ -3,7 +3,7 @@ import Observation
 
 /// Every image owns one Params. Units follow Lightroom where possible:
 /// exposure in EV (0 = as shot), temperature in K, tint absolute.
-struct Params: Equatable, Sendable {
+struct Params: Equatable, Sendable, Codable {
     // 曝光
     var exposure = 0.0
     var contrast = 0.0
@@ -51,7 +51,12 @@ final class ImageItem: Identifiable {
     let url: URL
     var name: String { url.deletingPathExtension().lastPathComponent }
 
-    var params = Params()
+    var params = Params() {
+        didSet { if settingsLoaded, params != oldValue { SettingsStore.schedule(self) } }
+    }
+    /// True once saved settings (or the as-shot defaults) are in `params`;
+    /// changes after that are written to the sidecar.
+    var settingsLoaded = false
     /// As-shot values read from the RAW; nil until the file is decoded.
     var defaults: Params?
     var thumbnail: NSImage?

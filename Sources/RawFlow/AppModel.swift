@@ -77,7 +77,38 @@ final class AppModel {
     var selectedItems: [ImageItem] { images.filter { selection.contains($0.id) } }
     var primarySelection: ImageItem? { images.first { selection.contains($0.id) } }
 
-    func importFolder(_ folder: URL) {
+    /// Folders imported in earlier sessions, reopened at launch.
+    private var restored = false
+
+    func restoreLibrary() {
+        guard !restored else { return }
+        restored = true
+        for d in UserDefaults.standard.array(forKey: "library.folders") as? [Data] ?? [] {
+            var stale = false
+            guard let u = try? URL(resolvingBookmarkData: d, options: [.withoutUI], bookmarkDataIsStale: &stale),
+                  FileManager.default.fileExists(atPath: u.path) else { continue }
+            importFolder(u, remember: stale)
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { SettingsStore.flush(self.images) } }
+        }
+    }
+
+    private func rememberFolder(_ folder: URL) {
+        var list = UserDefaults.standard.array(forKey: "library.folders") as? [Data] ?? []
+        let paths = list.compactMap { d -> String? in
+            var s = false
+            return (try? URL(resolvingBookmarkData: d, options: [.withoutUI], bookmarkDataIsStale: &s))?.standardizedFileURL.path
+        }
+        if let i = paths.firstIndex(of: folder.standardizedFileURL.path), i < list.count { list.remove(at: i) }
+        guard let d = try? folder.bookmarkData() else { return }
+        list.append(d)
+        UserDefaults.standard.set(list, forKey: "library.folders")
+    }
+
+    func importFolder(_ folder: URL, remember: Bool = true) {
+        if remember { rememberFolder(folder) }
         let exts: Set<String> = ["arw", "raw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2"]
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?
             .filter { exts.contains($0.pathExtension.lowercased()) }

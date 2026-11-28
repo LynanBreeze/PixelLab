@@ -18,19 +18,42 @@ final class RenderService {
         let url = item.url
         Task {
             let r = await Task.detached(priority: .utility) { Renderer.thumbnail(url, maxEdge: 400) }.value
-            if let cg = r?.image {
-                item.thumbnail = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            if let cg = r?.image, item.thumbnail == nil { setThumbnail(item, cg) }
+            // Photos edited in an earlier session get a thumbnail with their edits.
+            if await Task.detached(priority: .utility, operation: { SettingsStore.hasSettings(url) }).value {
+                await ensureDefaults(item)
+                if let cg = await Renderer.shared.thumbnail(url: url, params: item.params) { setThumbnail(item, cg) }
             }
             thumbs.remove(item.id)
         }
     }
 
+    private func setThumbnail(_ item: ImageItem, _ cg: CGImage) {
+        item.thumbnail = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    private var loading: [UUID: Task<Void, Never>] = [:]
+
+    /// Reads the as-shot values and any saved settings, once per photo.
     func ensureDefaults(_ item: ImageItem) async {
         guard item.defaults == nil else { return }
-        if let d = await Renderer.shared.defaults(for: item.url) {
-            item.defaults = d
-            item.params = d
-        }
+        if let t = loading[item.id] { await t.value; return }
+        let t = Task { await load(item) }
+        loading[item.id] = t
+        await t.value
+        loading[item.id] = nil
+    }
+
+    private func load(_ item: ImageItem) async {
+        guard let d = await Renderer.shared.defaults(for: item.url) else { return }
+        let url = item.url
+        let saved = await Task.detached(priority: .userInitiated) { SettingsStore.read(url, base: d) }.value
+        item.defaults = d
+        // An edit (paste, sync, agent) that landed before loading finished wins.
+        let edited = item.params != Params()
+        if !edited { item.params = saved ?? d }
+        item.settingsLoaded = true
+        if edited { SettingsStore.schedule(item) }
     }
 
     func render(_ items: [ImageItem]) { items.forEach(request) }
@@ -52,6 +75,7 @@ final class RenderService {
                 if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip) {
                     item.preview = r.image
                     item.histogram = r.histogram
+                    if skip.isEmpty, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
                 } else {
                     ok = false
                 }

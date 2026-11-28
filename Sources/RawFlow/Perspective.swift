@@ -5,7 +5,7 @@ import Foundation
 /// A guide drawn along an edge that should be vertical or horizontal.
 /// Endpoints are normalized to the oriented (rotated/flipped) image before
 /// any perspective or straighten step, top-left origin, y down.
-struct GuideLine: Equatable, Hashable, Sendable {
+struct GuideLine: Equatable, Hashable, Sendable, Codable {
     var a: CGPoint
     var b: CGPoint
     var vertical: Bool

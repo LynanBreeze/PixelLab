@@ -25,7 +25,7 @@ struct ContentView: View {
         }
         .coordinateSpace(name: "root")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in lastResize = .now }
-        .onAppear { model.installKeys() }
+        .onAppear { model.installKeys(); model.restoreLibrary() }
         .onChange(of: model.renderSkip) { _, skip in
             RenderService.shared.skip = skip
             withAnimation(.smooth) { viewer.reset() }

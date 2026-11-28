@@ -37,6 +37,16 @@ enum RatingStore {
     }
 
     static func write(_ raw: URL, rating: Int, flag: Flag) {
+        let r = flag == .reject ? -1 : rating
+        update(raw) { m in
+            CGImageMetadataSetValueWithPath(m, nil, "xmp:Rating" as CFString, "\(r)" as CFString)
+            CGImageMetadataSetValueWithPath(m, nil, "pixellab:Stars" as CFString, "\(rating)" as CFString)
+            CGImageMetadataSetValueWithPath(m, nil, "pixellab:Flag" as CFString, "\(flag.rawValue)" as CFString)
+        }
+    }
+
+    /// Read-modify-write of the sidecar, keeping every tag the edit doesn't touch.
+    static func update(_ raw: URL, _ edit: (CGMutableImageMetadata) -> Void) {
         let side = sidecar(raw)
         let m: CGMutableImageMetadata
         if let d = try? Data(contentsOf: side), let old = CGImageMetadataCreateFromXMPData(d as CFData),
@@ -46,10 +56,7 @@ enum RatingStore {
             m = CGImageMetadataCreateMutable()
         }
         CGImageMetadataRegisterNamespaceForPrefix(m, ns as CFString, "pixellab" as CFString, nil)
-        let r = flag == .reject ? -1 : rating
-        CGImageMetadataSetValueWithPath(m, nil, "xmp:Rating" as CFString, "\(r)" as CFString)
-        CGImageMetadataSetValueWithPath(m, nil, "pixellab:Stars" as CFString, "\(rating)" as CFString)
-        CGImageMetadataSetValueWithPath(m, nil, "pixellab:Flag" as CFString, "\(flag.rawValue)" as CFString)
+        edit(m)
         if let out = CGImageMetadataCreateXMPData(m, nil) as Data? {
             try? out.write(to: side, options: .atomic)
         }
@@ -97,5 +104,62 @@ struct PhotoInfo: Sendable {
 
     private static func fmt(_ v: Double) -> String {
         v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+    }
+}
+
+/// Each photo's adjustments, kept as JSON in pixellab:Settings inside the same
+/// XMP sidecar as the stars and flags. The RAW itself is never written.
+@MainActor
+enum SettingsStore {
+    static let version = 1
+    private static var pending: [UUID: Task<Void, Never>] = [:]
+
+    /// Saved params merged over `base`, so fields added in later versions
+    /// fall back to the as-shot values.
+    nonisolated static func read(_ raw: URL, base: Params) -> Params? {
+        guard let d = try? Data(contentsOf: RatingStore.sidecar(raw)),
+              let m = CGImageMetadataCreateFromXMPData(d as CFData),
+              let json = CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Settings" as CFString) as String?,
+              let saved = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let baseData = try? JSONEncoder().encode(base),
+              var merged = try? JSONSerialization.jsonObject(with: baseData) as? [String: Any]
+        else { return nil }
+        merged.merge(saved) { _, new in new }
+        guard let data = try? JSONSerialization.data(withJSONObject: merged) else { return nil }
+        return try? JSONDecoder().decode(Params.self, from: data)
+    }
+
+    nonisolated static func hasSettings(_ raw: URL) -> Bool {
+        guard let d = try? Data(contentsOf: RatingStore.sidecar(raw)),
+              let m = CGImageMetadataCreateFromXMPData(d as CFData) else { return false }
+        return CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Settings" as CFString) != nil
+    }
+
+    /// Writes about a second after the last change, so a slider drag saves once.
+    static func schedule(_ item: ImageItem) {
+        pending[item.id]?.cancel()
+        pending[item.id] = Task {
+            try? await Task.sleep(for: .seconds(1))
+            if Task.isCancelled { return }
+            pending[item.id] = nil
+            write(item)
+        }
+    }
+
+    /// Saves everything still waiting, e.g. when the app quits.
+    static func flush(_ items: [ImageItem]) {
+        for i in items where pending[i.id] != nil {
+            pending[i.id]?.cancel(); pending[i.id] = nil
+            write(i)
+        }
+    }
+
+    private static func write(_ item: ImageItem) {
+        guard let data = try? JSONEncoder().encode(item.params),
+              let json = String(data: data, encoding: .utf8) else { return }
+        RatingStore.update(item.url) { m in
+            CGImageMetadataSetValueWithPath(m, nil, "pixellab:Settings" as CFString, json as CFString)
+            CGImageMetadataSetValueWithPath(m, nil, "pixellab:SettingsVersion" as CFString, "\(version)" as CFString)
+        }
     }
 }

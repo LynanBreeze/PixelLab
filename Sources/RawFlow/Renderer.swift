@@ -149,6 +149,29 @@ actor Renderer {
         return CGImageDestinationFinalize(dest) ? out : nil
     }
 
+    /// Edited thumbnail from a small decode, not kept in the preview cache.
+    func thumbnail(url: URL, params: Params) -> CGImage? {
+        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        let long = max(f.nativeSize.width, f.nativeSize.height, 1)
+        f.scaleFactor = Float(min(1, 600 / long))
+        guard let img = build(f, params) else { return nil }
+        let k = min(1, 400 / max(img.extent.width, img.extent.height, 1))
+        let small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        return ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8,
+                                 colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+    }
+
+    static func downscale(_ cg: CGImage, maxEdge: Int) -> CGImage? {
+        let k = min(1, Double(maxEdge) / Double(max(cg.width, cg.height)))
+        let w = max(1, Int(Double(cg.width) * k)), h = max(1, Int(Double(cg.height) * k))
+        guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        c.interpolationQuality = .high
+        c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return c.makeImage()
+    }
+
     static func thumbnail(_ url: URL, maxEdge: Int) -> Rendered? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
