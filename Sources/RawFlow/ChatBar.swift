@@ -99,7 +99,10 @@ struct ChatBar: View {
         // them, so they're caught at the app level while the field is focused.
         .onAppear {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-                MainActor.assumeIsolated { handleKey(e) }
+                let code = e.keyCode
+                let plain = e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+                let eaten = MainActor.assumeIsolated { handleKey(code, plain: plain) }
+                return eaten ? nil : e
             }
         }
         .onDisappear { if let m = keyMonitor { NSEvent.removeMonitor(m) }; keyMonitor = nil }
@@ -137,16 +140,15 @@ struct ChatBar: View {
 
     /// Tab fills in the suggestion; Backspace or forward delete dismisses it.
     /// Only while the field is focused and empty, otherwise keys pass through.
-    func handleKey(_ e: NSEvent) -> NSEvent? {
-        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard focused, input.isEmpty, mods.isEmpty, let s = suggestion,
-              let item = model.primarySelection else { return e }
-        switch e.keyCode {
-        case 48: input = s                          // Tab
+    func handleKey(_ code: UInt16, plain: Bool) -> Bool {
+        guard focused, input.isEmpty, plain, let s = suggestion,
+              let item = model.primarySelection else { return false }
+        switch code {
+        case 48: input = s                              // Tab
         case 51, 117: item.suggestionDismissed = true   // Backspace, forward delete
-        default: return e
+        default: return false
         }
-        return nil
+        return true
     }
 
     var showsTabHint: Bool { model.apiBound && focused && input.isEmpty && suggestion != nil }
