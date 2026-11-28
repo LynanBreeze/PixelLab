@@ -48,6 +48,10 @@ struct ChatBar: View {
                 .disabled(model.chat.isEmpty)
                 .help(model.chatExpanded ? "收起对话" : "显示完整对话")
 
+                if showsTabHint {
+                    Chip(text: "Tab").help("按 Tab 填入建议")
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
                 TextField(placeholder, text: $input, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
@@ -81,6 +85,7 @@ struct ChatBar: View {
             }
         }
         .task(id: suggestKey) { await fetchSuggestion() }
+        .animation(.smooth(duration: 0.2), value: showsTabHint)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: chatWidth)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -111,10 +116,12 @@ struct ChatBar: View {
         return s
     }
 
+    var showsTabHint: Bool { model.apiBound && focused && input.isEmpty && suggestion != nil }
+
     var placeholder: String {
         if !model.apiBound { return "请绑定 API，点击这里设置" }
         if focused, input.isEmpty {
-            if let s = suggestion { return "按 Tab 输入：\(s)" }
+            if let s = suggestion { return s }
             if model.selection.count == 1, model.primarySelection?.preview != nil { return "正在看这张照片…" }
         }
         if model.selection.count > 1 { return "描述想要的效果，会作用于选中的 \(model.selection.count) 张…" }

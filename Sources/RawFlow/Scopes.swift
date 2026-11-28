@@ -247,14 +247,7 @@ struct ScopePanel: View {
     }
 
     func chip(_ t: String, on: Bool, _ a: @escaping () -> Void) -> some View {
-        Button(action: a) {
-            Text(t).font(.caption2.weight(on ? .semibold : .regular))
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(Capsule().fill(on ? .white.opacity(0.16) : .clear))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(on ? .primary : .secondary)
+        Button(action: a) { Chip(text: t, on: on) }.buttonStyle(.plain)
     }
 
     func toggle(_ k: ScopeKind) {
@@ -385,5 +378,19 @@ private struct VectorGraticule: View {
                 c.stroke(sl, with: .color(Color(red: 1, green: 0.75, blue: 0.55).opacity(0.75)), lineWidth: 0.9)
             }
         }
+    }
+}
+
+/// Small capsule label used by the scope toggles and the chat's Tab hint.
+struct Chip: View {
+    let text: String
+    var on = true
+
+    var body: some View {
+        Text(text).font(.caption2.weight(on ? .semibold : .regular))
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(Capsule().fill(on ? .white.opacity(0.16) : .clear))
+            .contentShape(Capsule())
+            .foregroundStyle(on ? .primary : .secondary)
     }
 }
