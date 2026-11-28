@@ -103,7 +103,7 @@ struct Viewer: View {
         let items = model.selectedItems
         ZStack {
             if items.isEmpty {
-                ContentUnavailableView(model.images.isEmpty ? "导入照片开始调色" : "选择一张照片", systemImage: "photo")
+                ContentUnavailableView(model.images.isEmpty ? L("导入照片开始调色") : L("选择一张照片"), systemImage: "photo")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if items.count == 1 {
                 single(items[0])
@@ -152,7 +152,7 @@ struct Viewer: View {
     func overlayInfo(_ item: ImageItem) -> some View {
         VStack {
             HStack {
-                if model.compareOn { tag("调整后"); Spacer(); tag("调整前") } else { Spacer() }
+                if model.compareOn { tag(L("调整后")); Spacer(); tag(L("调整前")) } else { Spacer() }
             }
             Spacer()
             HStack {

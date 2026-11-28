@@ -8,10 +8,10 @@ enum ScopeKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .waveform: "波形"
-        case .parade: "分量"
-        case .vectorscope: "矢量"
-        case .histogram: "直方图"
+        case .waveform: L("波形")
+        case .parade: L("分量")
+        case .vectorscope: L("矢量")
+        case .histogram: L("直方图")
         }
     }
 }
@@ -225,7 +225,7 @@ struct ScopePanel: View {
         VStack(alignment: .leading, spacing: 8) {
             controls
             if kinds.isEmpty {
-                Text("选择要显示的示波器").font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
+                Text(L("选择要显示的示波器")).font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
             } else {
                 HStack(alignment: .top, spacing: 8) {
                     ForEach(kinds) { scope($0) }
@@ -251,7 +251,7 @@ struct ScopePanel: View {
             ForEach(ScopeKind.allCases) { k in chip(k.label, on: kinds.contains(k)) { toggle(k) } }
             if kinds.contains(.vectorscope) {
                 Divider().frame(height: 14).padding(.horizontal, 2)
-                chip("肤色线", on: skin) { skin.toggle() }
+                chip(L("肤色线"), on: skin) { skin.toggle() }
             }
         }
     }

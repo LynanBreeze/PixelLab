@@ -34,10 +34,6 @@ struct ContentView: View {
         .overlay(alignment: .topLeading) { libraryToggle }
         .environment(viewer)
         .ignoresSafeArea(edges: .top)
-        .background {
-            Button("") { model.selection = Set(model.visibleImages.map(\.id)) }
-                .keyboardShortcut("a", modifiers: .command).hidden()
-        }
     }
 
     /// Sits beside the traffic lights, like the sidebar button in Finder.
@@ -51,7 +47,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .foregroundStyle(model.libraryCollapsed ? .primary : .secondary)
         .glassEffect(.regular.interactive(), in: .capsule)
-        .help(model.libraryCollapsed ? "显示图库" : "隐藏图库")
+        .help(model.libraryCollapsed ? L("显示图库") : L("隐藏图库"))
         .padding(.leading, 82).padding(.top, 3)
     }
 

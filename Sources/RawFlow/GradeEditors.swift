@@ -23,11 +23,11 @@ struct SectionHeader: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain).foregroundStyle(on ? .primary : .secondary)
-                .help("吸管：在照片上取色调整")
+                .help(L("吸管：在照片上取色调整"))
             }
             if let reset {
                 Button(action: reset) { ResetGlyph() }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("恢复本组全部默认值")
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help(L("恢复本组全部默认值"))
             }
         }
     }
@@ -114,7 +114,7 @@ struct CurvesEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "曲线", icon: "point.bottomleft.forward.to.point.topright.scurvepath", dropper: .curves) {
+            SectionHeader(title: L("曲线"), icon: "point.bottomleft.forward.to.point.topright.scurvepath", dropper: .curves) {
                 model.mutate { $0.grade.curves = Array(repeating: CurvePoint.identity, count: 4) }
             }
             ChannelPicker(channel: channelBinding)
@@ -145,7 +145,7 @@ struct CurvesEditor: View {
                         .exclusively(before: SpatialTapGesture(count: 1).onEnded { addPoint(local($0.location), size) }))
             }
             .aspectRatio(1, contentMode: .fit)
-            Text("点击曲线添加控制点，拖动调整，双击控制点删除").font(.caption).foregroundStyle(.tertiary)
+            Text(L("点击曲线添加控制点，拖动调整，双击控制点删除")).font(.caption).foregroundStyle(.tertiary)
         }
     }
 
@@ -237,7 +237,7 @@ struct CurvesEditor: View {
 struct LevelsEditor: View {
     @Environment(AppModel.self) var model
     @State private var channel: Channel = .rgb
-    static let names = ["黑场", "阴影", "中间调", "高光", "白场"]
+    static let names = [L("黑场"), L("阴影"), L("中间调"), L("高光"), L("白场")]
 
     var levels: Levels { model.primarySelection?.params.grade.levels[channel.rawValue] ?? Levels() }
 
@@ -248,7 +248,7 @@ struct LevelsEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "色阶", icon: "chart.bar.xaxis") {
+            SectionHeader(title: L("色阶"), icon: "chart.bar.xaxis") {
                 model.mutate { $0.grade.levels = Array(repeating: Levels(), count: 4) }
             }
             ChannelPicker(channel: $channel)
@@ -339,7 +339,7 @@ struct SelectiveColorEditor: View {
     var body: some View {
         let c = Self.hues[slot]
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "可选颜色", icon: "circle.hexagongrid", dropper: .selective) {
+            SectionHeader(title: L("可选颜色"), icon: "circle.hexagongrid", dropper: .selective) {
                 model.mutate { $0.grade.selective = Array(repeating: HSLAdjust(), count: 6) }
             }
             HStack(spacing: 0) {
@@ -359,13 +359,13 @@ struct SelectiveColorEditor: View {
                 }
             }
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-            BarSlider(label: "色相", value: binding(\.hue), range: -1...1,
+            BarSlider(label: L("色相"), value: binding(\.hue), range: -1...1,
                       gradient: [hueShift(c, -0.08), c, hueShift(c, 0.08)])
-            BarSlider(label: "饱和度", value: binding(\.saturation), range: -1...1,
+            BarSlider(label: L("饱和度"), value: binding(\.saturation), range: -1...1,
                       gradient: [.gray.opacity(0.5), c])
-            BarSlider(label: "明度", value: binding(\.luminance), range: -1...1,
+            BarSlider(label: L("明度"), value: binding(\.luminance), range: -1...1,
                       gradient: [.black, c, .white.opacity(0.8)])
-            BarSlider(label: "范围", value: binding(\.range), range: 0...2, centered: false, fmt: "%.2f", resetValue: 1)
+            BarSlider(label: L("范围"), value: binding(\.range), range: 0...2, centered: false, fmt: "%.2f", resetValue: 1)
         }
     }
 
@@ -402,7 +402,7 @@ struct BarSlider: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .opacity(hovering ? 1 : 0)
-            .help("恢复默认")
+            .help(L("恢复默认"))
         }
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
     }

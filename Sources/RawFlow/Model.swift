@@ -6,7 +6,7 @@ enum ToolTab: Int, CaseIterable, Identifiable {
     case exposure, color, detail, transform
 
     var id: Int { rawValue }
-    var label: String { ["曝光与曲线", "颜色", "细节", "变换"][rawValue] }
+    var label: String { [L("曝光与曲线"), L("颜色"), L("细节"), L("变换")][rawValue] }
     var icon: String { ["sun.max", "paintpalette", "circle.grid.3x3", "crop.rotate"][rawValue] }
 }
 
@@ -36,7 +36,7 @@ enum DropperGroup: Equatable {
 /// from the brightness of the spot pressed.
 enum ToneTarget: CaseIterable, Hashable {
     case auto, exposure, highlights, shadows, whites, blacks
-    var label: String { ["自动", "曝光", "高光", "阴影", "白色", "黑色"][Self.allCases.firstIndex(of: self)!] }
+    var label: String { [L("自动"), L("曝光"), L("高光"), L("阴影"), L("白色"), L("黑色")][Self.allCases.firstIndex(of: self)!] }
     var key: WritableKeyPath<Params, Double>? {
         switch self {
         case .auto: nil
@@ -66,26 +66,26 @@ enum DropperMode: Hashable {
     var label: String {
         switch self {
         case .tone(let t): t.label
-        case .curve(let c): c == .rgb ? "明度" : c.label
-        case .hue: "色相"
-        case .saturation: "饱和度"
-        case .luminance: "明度"
-        case .neutral: "中性灰"
+        case .curve(let c): c == .rgb ? L("明度") : c.label
+        case .hue: L("色相")
+        case .saturation: L("饱和度")
+        case .luminance: L("明度")
+        case .neutral: L("中性灰")
         }
     }
     var hint: String {
         switch self {
-        case .tone(.auto): "按住照片上的位置左右拖动，按这里的亮度自动选择曝光 / 高光 / 阴影 / 白色 / 黑色"
-        case .tone: "按住照片上的位置左右拖动，调整这个滑块"
-        case .curve: "按住照片上的位置左右拖动，调整这个亮度在曲线上的值"
-        case .hue, .saturation, .luminance: "按住照片上的颜色左右拖动，调整这类颜色"
-        case .neutral: "点一下照片里应当是灰色或白色的地方"
+        case .tone(.auto): L("按住照片上的位置左右拖动，按这里的亮度自动选择曝光 / 高光 / 阴影 / 白色 / 黑色")
+        case .tone: L("按住照片上的位置左右拖动，调整这个滑块")
+        case .curve: L("按住照片上的位置左右拖动，调整这个亮度在曲线上的值")
+        case .hue, .saturation, .luminance: L("按住照片上的颜色左右拖动，调整这类颜色")
+        case .neutral: L("点一下照片里应当是灰色或白色的地方")
         }
     }
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
-    case jpeg = "JPEG", heif = "HEIF", png = "PNG", tiff = "TIFF 16 位"
+    case jpeg = "JPEG", heif = "HEIF", png = "PNG", tiff = "TIFF 16-bit"
     var id: String { rawValue }
     var lossy: Bool { self == .jpeg || self == .heif }
 }
@@ -93,7 +93,7 @@ enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
 enum ExportSize: Int, CaseIterable, Identifiable, Sendable {
     case original = 0, large = 4096, medium = 2048, small = 1080
     var id: Int { rawValue }
-    var label: String { self == .original ? "原始尺寸" : "长边 \(rawValue) px" }
+    var label: String { self == .original ? L("原始尺寸") : L("长边 %d px", rawValue) }
 }
 
 enum ExportColorSpace: String, CaseIterable, Identifiable, Sendable {

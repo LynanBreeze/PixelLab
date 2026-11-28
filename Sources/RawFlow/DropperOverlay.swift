@@ -169,12 +169,12 @@ struct DropperBar: View {
                         Image(systemName: "xmark").font(.caption.weight(.semibold))
                             .frame(width: 28, height: 28).contentShape(Circle())
                     }
-                    .buttonStyle(.plain).help("关闭吸管 (esc)")
+                    .buttonStyle(.plain).help(L("关闭吸管 (esc)"))
                     .keyboardShortcut(.escape, modifiers: [])
                 }
                 .padding(4)
                 .glassEffect(.regular.interactive(), in: .capsule)
-                Text(model.selection.count == 1 ? mode.hint : "吸管只能用于单张照片")
+                Text(model.selection.count == 1 ? mode.hint : L("吸管只能用于单张照片"))
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 3)
                     .glassEffect(.regular, in: .capsule)

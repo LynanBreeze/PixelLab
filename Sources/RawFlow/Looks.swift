@@ -80,11 +80,11 @@ struct Look: Sendable {
     }
 
     /// Ids shown in the list; "none" is the untouched photo.
-    static let menu: [(id: String, name: String)] = [("none", "原始")] + all.map { ($0.id, $0.name) }
+    static let menu: [(id: String, name: String)] = [("none", L("原始"))] + all.map { ($0.id, $0.name) }
 
     static let all: [Look] = [
         {
-            var l = Look(id: "autumn_film", name: "秋日胶片")
+            var l = Look(id: "autumn_film", name: L("秋日胶片"))
             l.temperature = 350; l.tint = 4
             l.saturation = -0.05; l.vibrance = 0.1
             l.highlights = -0.15; l.shadows = 0.1
@@ -96,7 +96,7 @@ struct Look: Sendable {
             return l
         }(),
         {
-            var l = Look(id: "cool_matte", name: "冷调哑光")
+            var l = Look(id: "cool_matte", name: L("冷调哑光"))
             l.temperature = -450; l.tint = -3
             l.saturation = -0.12; l.contrast = -0.05
             l.curves[0] = pts([0.07, 0.28, 0.5, 0.74, 0.95])
@@ -105,7 +105,7 @@ struct Look: Sendable {
             return l
         }(),
         {
-            var l = Look(id: "japanese", name: "清新日系")
+            var l = Look(id: "japanese", name: L("清新日系"))
             l.exposure = 0.3; l.contrast = -0.2
             l.highlights = -0.25; l.shadows = 0.3
             l.temperature = -200; l.tint = 3
@@ -116,7 +116,7 @@ struct Look: Sendable {
             return l
         }(),
         {
-            var l = Look(id: "teal_orange", name: "青橙电影")
+            var l = Look(id: "teal_orange", name: L("青橙电影"))
             l.contrast = 0.15; l.highlights = -0.2; l.shadows = 0.1
             l.vibrance = 0.1
             l.curves[0] = pts([0.02, 0.23, 0.5, 0.78, 0.98])
@@ -130,13 +130,13 @@ struct Look: Sendable {
             return l
         }(),
         {
-            var l = Look(id: "bw_classic", name: "经典黑白")
+            var l = Look(id: "bw_classic", name: L("经典黑白"))
             l.saturation = -1; l.contrast = 0.15
             l.curves[0] = pts([0.01, 0.22, 0.5, 0.79, 1])
             return l
         }(),
         {
-            var l = Look(id: "fade", name: "褪色")
+            var l = Look(id: "fade", name: L("褪色"))
             l.saturation = -0.18; l.contrast = -0.1
             l.curves[0] = pts([0.09, 0.3, 0.52, 0.75, 0.94])
             return l
@@ -147,20 +147,20 @@ struct Look: Sendable {
     var summary: String {
         var parts: [String] = []
         let names: [(WritableKeyPath<Look, Double>, String, String)] = [
-            (\.exposure, "曝光", "%+.2f EV"), (\.contrast, "对比度", "%+.2f"),
-            (\.highlights, "高光", "%+.2f"), (\.shadows, "阴影", "%+.2f"),
-            (\.whites, "白色", "%+.2f"), (\.blacks, "黑色", "%+.2f"),
-            (\.temperature, "色温", "%+.0f K"), (\.tint, "色调", "%+.0f"),
-            (\.saturation, "饱和度", "%+.2f"), (\.vibrance, "自然饱和度", "%+.2f"),
+            (\.exposure, L("曝光"), "%+.2f EV"), (\.contrast, L("对比度"), "%+.2f"),
+            (\.highlights, L("高光"), "%+.2f"), (\.shadows, L("阴影"), "%+.2f"),
+            (\.whites, L("白色"), "%+.2f"), (\.blacks, L("黑色"), "%+.2f"),
+            (\.temperature, L("色温"), "%+.0f K"), (\.tint, L("色调"), "%+.0f"),
+            (\.saturation, L("饱和度"), "%+.2f"), (\.vibrance, L("自然饱和度"), "%+.2f"),
         ]
         for (k, n, f) in names where self[keyPath: k] != 0 {
             parts.append(n + " " + String(format: f, self[keyPath: k]))
         }
         let ch = Channel.allCases.filter { !curves[$0.rawValue].isEmpty }.map(\.label)
-        if !ch.isEmpty { parts.append("曲线 " + ch.joined(separator: "/")) }
-        let hues = ["红", "黄", "绿", "青", "蓝", "洋红"]
+        if !ch.isEmpty { parts.append(L("曲线 ") + ch.joined(separator: "/")) }
+        let hues = [L("红"), L("黄"), L("绿"), L("青"), L("蓝"), L("洋红")]
         let sel = (0..<6).filter { !selective[$0].isIdentity }.map { hues[$0] }
-        if !sel.isEmpty { parts.append("可选颜色 " + sel.joined(separator: "/")) }
-        return "已写入参数：" + parts.joined(separator: "、") + "。可在各面板继续修改。"
+        if !sel.isEmpty { parts.append(L("可选颜色 ") + sel.joined(separator: "/")) }
+        return L("已写入参数：") + parts.joined(separator: L("、")) + L("。可在各面板继续修改。")
     }
 }

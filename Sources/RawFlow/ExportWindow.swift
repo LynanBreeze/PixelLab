@@ -55,8 +55,8 @@ struct ExportWindow: View {
             }
             .frame(width: 80, height: 56)
             VStack(alignment: .leading, spacing: 2) {
-                Text("导出 \(targets.count) 张照片").font(.headline)
-                Text(model.selection.isEmpty ? "未选择照片，将导出整个图库" : "导出当前选中的照片")
+                Text(L("导出 %d 张照片", targets.count)).font(.headline)
+                Text(model.selection.isEmpty ? L("未选择照片，将导出整个图库") : L("导出当前选中的照片"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -64,24 +64,24 @@ struct ExportWindow: View {
 
     var settings: some View {
         Form {
-            Picker("格式", selection: $format) {
+            Picker(L("格式"), selection: $format) {
                 ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0) }
             }
             if format.lossy {
-                LabeledContent("质量") {
+                LabeledContent(L("质量")) {
                     HStack {
                         Slider(value: $quality, in: 0.5...1)
                         Text("\(Int(quality * 100))").monospacedDigit().frame(width: 30, alignment: .trailing)
                     }
                 }
             }
-            Picker("尺寸", selection: $size) {
+            Picker(L("尺寸"), selection: $size) {
                 ForEach(ExportSize.allCases) { Text($0.label).tag($0) }
             }
-            Picker("色彩空间", selection: $colorSpace) {
+            Picker(L("色彩空间"), selection: $colorSpace) {
                 ForEach(ExportColorSpace.allCases) { Text($0.rawValue).tag($0) }
             }
-            Toggle("保留拍摄信息 (EXIF / GPS)", isOn: $keepMetadata)
+            Toggle(L("保留拍摄信息 (EXIF / GPS)"), isOn: $keepMetadata)
         }
         .formStyle(.columns)
     }
@@ -89,14 +89,14 @@ struct ExportWindow: View {
     var destinations: some View {
         VStack(spacing: 10) {
             Button { Task { await saveToFolder() } } label: {
-                row("folder", "存储到文件夹",
-                    folderPath.isEmpty ? "选择位置…" : (folderPath as NSString).lastPathComponent)
+                row("folder", L("存储到文件夹"),
+                    folderPath.isEmpty ? L("选择位置…") : (folderPath as NSString).lastPathComponent)
             }
             Button { Task { await addToPhotos() } } label: {
-                row("photo.on.rectangle", "添加到照片", "存入「照片」图库")
+                row("photo.on.rectangle", L("添加到照片"), L("存入「照片」图库"))
             }
             Button { Task { await share() } } label: {
-                row("dot.radiowaves.left.and.right", "AirDrop 与其他共享方式", "隔空投送、信息、邮件…")
+                row("dot.radiowaves.left.and.right", L("AirDrop 与其他共享方式"), L("隔空投送、信息、邮件…"))
             }
             .background(ShareAnchor(holder: shareAnchor))
         }
@@ -136,19 +136,19 @@ struct ExportWindow: View {
     func saveToFolder() async {
         let p = NSOpenPanel()
         p.canChooseFiles = false; p.canChooseDirectories = true; p.canCreateDirectories = true
-        p.prompt = "导出到这里"
+        p.prompt = L("导出到这里")
         if !folderPath.isEmpty { p.directoryURL = URL(fileURLWithPath: folderPath) }
         guard p.runModal() == .OK, let folder = p.url else { return }
         folderPath = folder.path
         let files = await model.renderExports(targets, options: options, to: folder)
-        result = "已存储 \(files.count) 张到「\(folder.lastPathComponent)」"
+        result = L("已存储 %d 张到「%@」", files.count, folder.lastPathComponent)
         if !files.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(files) }
     }
 
     func addToPhotos() async {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            result = "没有「照片」的写入权限，请在 系统设置 › 隐私与安全性 › 照片 中允许 PixelLab"
+            result = L("没有「照片」的写入权限，请在 系统设置 › 隐私与安全性 › 照片 中允许 PixelLab")
             return
         }
         let files = await renderTemp()
@@ -158,9 +158,9 @@ struct ExportWindow: View {
                     PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: f, options: nil)
                 }
             }
-            result = "已添加 \(files.count) 张到「照片」"
+            result = L("已添加 %d 张到「照片」", files.count)
         } catch {
-            result = "添加到照片失败：\(error.localizedDescription)"
+            result = L("添加到照片失败：%@", error.localizedDescription)
         }
         for f in files { try? FileManager.default.removeItem(at: f) }
     }

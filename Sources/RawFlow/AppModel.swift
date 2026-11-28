@@ -51,6 +51,19 @@ final class AppModel {
         if case .curve(let c) = m { curveChannel = c }
     }
 
+    func selectAll() { selection = Set(visibleImages.map(\.id)) }
+
+    /// Rotates the selected photos by quarter turns; resets the crop like the panel buttons.
+    func rotate(_ q: Int) {
+        mutate { $0.quarterTurns += q; $0.crop = CGRect(x: 0, y: 0, width: 1, height: 1) }
+    }
+
+    func revertSelected() {
+        for t in selectedItems {
+            if let d = t.defaults { paste(d, to: [t], transform: true) }
+        }
+    }
+
     /// Settings copied from the library context menu.
     var copiedParams: Params?
 
@@ -123,6 +136,14 @@ final class AppModel {
         guard let d = try? folder.bookmarkData() else { return }
         list.append(d)
         UserDefaults.standard.set(list, forKey: "library.folders")
+    }
+
+    func chooseFolder() {
+        let p = NSOpenPanel()
+        p.canChooseFiles = false; p.canChooseDirectories = true
+        p.allowsMultipleSelection = true
+        p.prompt = L("导入")
+        if p.runModal() == .OK { p.urls.forEach { importFolder($0) } }
     }
 
     func importFolder(_ folder: URL, remember: Bool = true) {
@@ -382,14 +403,14 @@ final class AppModel {
         var out: [URL] = []
         for (n, item) in items.enumerated() {
             await RenderService.shared.ensureDefaults(item)
-            exportStatus = "正在处理 \(n + 1)/\(items.count) · \(item.name)"
+            exportStatus = L("正在处理 %d/%d · %@", n + 1, items.count, item.name)
             if let u = await Renderer.shared.export(url: item.url, params: item.params, folder: folder, options: options) {
                 out.append(u)
             }
             exportProgress = Double(n + 1) / Double(items.count)
         }
         exporting = false
-        exportStatus = out.count == items.count ? "" : "\(items.count - out.count) 张处理失败"
+        exportStatus = out.count == items.count ? "" : L("%d 张处理失败", items.count - out.count)
         return out
     }
 }

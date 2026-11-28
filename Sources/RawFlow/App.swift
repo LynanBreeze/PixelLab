@@ -12,8 +12,9 @@ struct RawFlowApp: App {
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
+        .commands { AppCommands(model: model) }
 
-        Window("导出与分享", id: "export") {
+        Window(L("导出与分享"), id: "export") {
             ExportWindow()
                 .environment(model)
                 .preferredColorScheme(.dark)

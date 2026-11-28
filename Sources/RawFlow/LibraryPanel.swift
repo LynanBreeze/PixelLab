@@ -4,6 +4,7 @@ struct LibraryPanel: View {
     @Environment(AppModel.self) var model
     @AppStorage("libraryWidth") private var width: Double = 260
     @AppStorage("thumbSize") private var thumbSize: Double = 104
+    @AppStorage("listThumbSize") private var listThumb: Double = 40
     @AppStorage("templatesHeight") private var templatesHeight: Double = 230
 
     var body: some View {
@@ -11,28 +12,27 @@ struct LibraryPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if width >= 250 {
-                    Text("图库").font(.headline).lineLimit(1).fixedSize()
+                    Text(L("图库")).font(.headline).lineLimit(1).fixedSize()
                 }
                 Text(model.filter.isActive ? "\(model.visibleImages.count)/\(model.images.count)" : "\(model.images.count)")
                     .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 Spacer(minLength: 0)
-                FilterButton()
-                Picker("", selection: $model.libraryView) {
-                    Image(systemName: "square.grid.2x2").tag(LibraryView.grid)
-                    Image(systemName: "list.bullet").tag(LibraryView.list)
+                if model.images.isEmpty {
+                    // Once photos are in, importing lives in File › Import Folder… (⌘O).
+                    Button { model.chooseFolder() } label: { Image(systemName: "plus") }
+                        .buttonStyle(.glass)
+                        .help(L("导入文件夹"))
+                } else {
+                    FilterButton()
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 76)
-                Button { importFolder() } label: { Image(systemName: "plus") }
-                    .buttonStyle(.glass)
-                    .help("导入文件夹")
             }
             .padding(.horizontal, 12).padding(.top, 40).padding(.bottom, 8)
 
             if model.images.isEmpty {
                 ContentUnavailableView {
-                    Label("还没有照片", systemImage: "photo.on.rectangle")
+                    Label(L("还没有照片"), systemImage: "photo.on.rectangle")
                 } actions: {
-                    Button("导入文件夹…") { importFolder() }.buttonStyle(.glass)
+                    Button(L("导入文件夹…")) { model.chooseFolder() }.buttonStyle(.glass)
                 }
                 .frame(maxHeight: .infinity)
             } else {
@@ -50,22 +50,32 @@ struct LibraryPanel: View {
                     }
                     if model.visibleImages.isEmpty {
                         VStack(spacing: 8) {
-                            Text("没有符合筛选的照片").foregroundStyle(.secondary)
-                            Button("清除筛选") { model.filter = LibraryFilter() }.buttonStyle(.glass)
+                            Text(L("没有符合筛选的照片")).foregroundStyle(.secondary)
+                            Button(L("清除筛选")) { model.filter = LibraryFilter() }.buttonStyle(.glass)
                         }
                         .padding(.top, 40)
                     }
                 }
             }
-            if model.libraryView == .grid, !model.images.isEmpty {
+            if !model.images.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "photo").font(.caption2)
-                    Slider(value: $thumbSize, in: 64...240).controlSize(.mini)
-                    Image(systemName: "photo").font(.callout)
+                    Group {
+                        Image(systemName: "photo").font(.caption2)
+                        Slider(value: model.libraryView == .grid ? $thumbSize : $listThumb,
+                               in: model.libraryView == .grid ? 64...240 : 24...120)
+                            .controlSize(.mini)
+                        Image(systemName: "photo").font(.callout)
+                    }
+                    .foregroundStyle(.secondary)
+                    .help(L("缩略图大小"))
+                    Picker("", selection: $model.libraryView) {
+                        Image(systemName: "square.grid.2x2").tag(LibraryView.grid)
+                        Image(systemName: "list.bullet").tag(LibraryView.list)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .padding(.leading, 4)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14).padding(.vertical, 4)
-                .help("缩略图大小")
+                .padding(.horizontal, 12).padding(.vertical, 4)
             }
             if !model.images.isEmpty {
                 // Drag to change how much room the templates get.
@@ -76,7 +86,7 @@ struct LibraryPanel: View {
                 .frame(height: 10)
                 TemplateStrip()
                     .frame(height: templatesHeight)
-                Text("⌘ 点选 · ⇧ 连选 · ⌘A 全选").font(.caption).foregroundStyle(.tertiary).padding(.bottom, 8)
+                Text(L("⌘ 点选 · ⇧ 连选 · ⌘A 全选")).font(.caption).foregroundStyle(.tertiary).padding(.bottom, 8)
             }
         }
         .frame(width: width)
@@ -86,11 +96,6 @@ struct LibraryPanel: View {
         }
     }
 
-    func importFolder() {
-        let p = NSOpenPanel()
-        p.canChooseFiles = false; p.canChooseDirectories = true
-        if p.runModal() == .OK, let u = p.url { model.importFolder(u) }
-    }
 }
 
 private struct GridCell: View {
@@ -126,6 +131,7 @@ private struct GridCell: View {
 
 private struct ListRow: View {
     @Environment(AppModel.self) var model
+    @AppStorage("listThumbSize") private var thumb: Double = 40
     let item: ImageItem
     var selected: Bool { model.selection.contains(item.id) }
 
@@ -135,7 +141,7 @@ private struct ListRow: View {
                 if let t = item.thumbnail { Image(nsImage: t).resizable().scaledToFit().padding(2) }
                 else { Color.clear }
             }
-            .frame(width: 40, height: 40)
+            .frame(width: thumb, height: thumb)
             .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
             Text(item.name).lineLimit(1)
             Spacer()
@@ -158,54 +164,54 @@ private struct SettingsMenu: View {
     var body: some View {
         let targets = model.targets(for: item)
         let others = targets.filter { $0.id != item.id }
-        Button("复制设置") { model.copySettings(item) }
-        Button(targets.count > 1 ? "粘贴设置到 \(targets.count) 张照片" : "粘贴设置") {
+        Button(L("复制设置")) { model.copySettings(item) }
+        Button(targets.count > 1 ? L("粘贴设置到 %d 张照片", targets.count) : L("粘贴设置")) {
             if let p = model.copiedParams { model.paste(p, to: targets, transform: false) }
         }
         .disabled(model.copiedParams == nil)
-        Button("粘贴设置（含裁切、旋转与透视）") {
+        Button(L("粘贴设置（含裁切、旋转与透视）")) {
             if let p = model.copiedParams { model.paste(p, to: targets, transform: true) }
         }
         .disabled(model.copiedParams == nil)
         if !others.isEmpty {
             Divider()
-            Button("将「\(item.name)」的设置同步到其他 \(others.count) 张") {
+            Button(L("将「%@」的设置同步到其他 %d 张", item.name, others.count)) {
                 model.paste(item.params, to: others, transform: false)
             }
-            Button("同步（含裁切、旋转与透视）") {
+            Button(L("同步（含裁切、旋转与透视）")) {
                 model.paste(item.params, to: others, transform: true)
             }
         }
         Divider()
-        Menu("星标") {
+        Menu(L("星标")) {
             ForEach(0...5, id: \.self) { n in
-                Button(n == 0 ? "无星标" : String(repeating: "★", count: n)) { model.setRating(n, for: targets) }
+                Button(n == 0 ? L("无星标") : String(repeating: "★", count: n)) { model.setRating(n, for: targets) }
                     .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: [])
             }
         }
-        Menu("旗标") {
-            Button("留用") { model.setFlag(.pick, for: targets) }.keyboardShortcut("p", modifiers: [])
-            Button("弃用") { model.setFlag(.reject, for: targets) }.keyboardShortcut(.delete, modifiers: [])
-            Button("无旗标") { model.setFlag(.none, for: targets) }.keyboardShortcut("u", modifiers: [])
+        Menu(L("旗标")) {
+            Button(L("留用")) { model.setFlag(.pick, for: targets) }.keyboardShortcut("p", modifiers: [])
+            Button(L("弃用")) { model.setFlag(.reject, for: targets) }.keyboardShortcut(.delete, modifiers: [])
+            Button(L("无旗标")) { model.setFlag(.none, for: targets) }.keyboardShortcut("u", modifiers: [])
         }
-        Menu("色标") {
+        Menu(L("色标")) {
             ForEach(ColorLabel.allCases.dropFirst()) { l in
                 Button { model.setLabel(l, for: targets) } label: {
                     Label { Text(l.label) } icon: { Image(systemName: "circle.fill").foregroundStyle(l.color) }
                 }
                 .keyboardShortcut(KeyEquivalent(Character("\(l.rawValue + 5)")), modifiers: [])
             }
-            Button("无色标") { model.setLabel(.none, for: targets) }
+            Button(L("无色标")) { model.setLabel(.none, for: targets) }
         }
         if targets.count > 1 {
-            Button("将「\(item.name)」的星标、旗标与色标同步到其他 \(others.count) 张") {
+            Button(L("将「%@」的星标、旗标与色标同步到其他 %d 张", item.name, others.count)) {
                 model.setRating(item.rating, for: others)
                 model.setFlag(item.flag, for: others)
                 model.setLabel(item.label, for: others)
             }
         }
         Divider()
-        Button("恢复为原始设置") {
+        Button(L("恢复为原始设置")) {
             for t in targets {
                 if let d = t.defaults { model.paste(d, to: [t], transform: true) }
             }
@@ -252,7 +258,7 @@ private struct FilterButton: View {
                 .foregroundStyle(model.filter.isActive ? Color.accentColor : .primary)
         }
         .buttonStyle(.glass)
-        .help("筛选")
+        .help(L("筛选"))
         .popover(isPresented: $open, arrowEdge: .bottom) { FilterPopover().environment(model) }
     }
 }
@@ -264,13 +270,13 @@ private struct FilterPopover: View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("筛选").font(.headline)
+                Text(L("筛选")).font(.headline)
                 Spacer()
-                Button("清除") { model.filter = LibraryFilter() }
+                Button(L("清除")) { model.filter = LibraryFilter() }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .disabled(!model.filter.isActive)
             }
-            section("星级") {
+            section(L("星级")) {
                 HStack(spacing: 4) {
                     ForEach(1...5, id: \.self) { n in
                         Button {
@@ -281,18 +287,18 @@ private struct FilterPopover: View {
                                 .frame(width: 20, height: 20).contentShape(Rectangle())
                         }
                     }
-                    Text(model.filter.minStars == 0 ? "不限" : "\(model.filter.minStars) 星及以上")
+                    Text(model.filter.minStars == 0 ? L("不限") : L("%d 星及以上", model.filter.minStars))
                         .font(.caption).foregroundStyle(.secondary).padding(.leading, 4)
                 }
             }
-            section("旗标") {
+            section(L("旗标")) {
                 HStack(spacing: 4) {
-                    toggle(model.filter.flags.contains(Flag.pick.rawValue), "留用") { flip(\.flags, Flag.pick.rawValue) }
-                    toggle(model.filter.flags.contains(Flag.none.rawValue), "无旗标") { flip(\.flags, Flag.none.rawValue) }
-                    toggle(model.filter.flags.contains(Flag.reject.rawValue), "弃用") { flip(\.flags, Flag.reject.rawValue) }
+                    toggle(model.filter.flags.contains(Flag.pick.rawValue), L("留用")) { flip(\.flags, Flag.pick.rawValue) }
+                    toggle(model.filter.flags.contains(Flag.none.rawValue), L("无旗标")) { flip(\.flags, Flag.none.rawValue) }
+                    toggle(model.filter.flags.contains(Flag.reject.rawValue), L("弃用")) { flip(\.flags, Flag.reject.rawValue) }
                 }
             }
-            section("色标") {
+            section(L("色标")) {
                 HStack(spacing: 6) {
                     ForEach(ColorLabel.allCases.dropFirst()) { l in
                         let on = model.filter.labels.contains(l.rawValue)
@@ -304,12 +310,12 @@ private struct FilterPopover: View {
                         }
                         .help(l.label)
                     }
-                    toggle(model.filter.labels.contains(ColorLabel.none.rawValue), "无色标") {
+                    toggle(model.filter.labels.contains(ColorLabel.none.rawValue), L("无色标")) {
                         flip(\.labels, ColorLabel.none.rawValue)
                     }
                 }
             }
-            Text("同一行可多选，满足任意一项即显示；不同行需同时满足。")
+            Text(L("同一行可多选，满足任意一项即显示；不同行需同时满足。"))
                 .font(.caption).foregroundStyle(.tertiary)
         }
         .buttonStyle(.plain)

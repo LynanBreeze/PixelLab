@@ -47,10 +47,10 @@ struct ChatBar: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .disabled(model.chat.isEmpty)
-                .help(model.chatExpanded ? "收起对话" : "显示完整对话")
+                .help(model.chatExpanded ? L("收起对话") : L("显示完整对话"))
 
                 if showsTabHint {
-                    Chip(text: "Tab").help("按 Tab 填入建议")
+                    Chip(text: "Tab").help(L("按 Tab 填入建议"))
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
                 // Placeholder drawn by hand so the suggestion can float up into place.
@@ -147,10 +147,10 @@ struct ChatBar: View {
     var showsTabHint: Bool { model.apiBound && focused && input.isEmpty && suggestion != nil }
 
     var placeholder: String {
-        if !model.apiBound { return "请绑定 API，点击这里设置" }
+        if !model.apiBound { return L("请绑定 API，点击这里设置") }
         if focused, input.isEmpty, let s = suggestion { return s }
-        if model.selection.count > 1 { return "描述想要的效果，会作用于选中的 \(model.selection.count) 张…" }
-        return "描述想要的效果"
+        if model.selection.count > 1 { return L("描述想要的效果，会作用于选中的 %d 张…", model.selection.count) }
+        return L("描述想要的效果")
     }
 
     /// Changes when a new photo is shown, its preview first arrives, the API is

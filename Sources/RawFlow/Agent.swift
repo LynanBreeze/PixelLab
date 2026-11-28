@@ -76,7 +76,7 @@ enum Agent {
         let content: [[String: Any]] = [
             ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
                                          "data": jpeg.base64EncodedString()]],
-            ["type": "text", "text": suggestPrompt],
+            ["type": "text", "text": Loc.isChinese ? suggestPrompt : suggestPromptEN],
         ]
         var v = settings
         v.model = settings.visionModel
@@ -100,7 +100,7 @@ enum Agent {
         var b = base
         while b.hasSuffix("/") { b.removeLast() }
         guard let url = URL(string: b + "/v1/models?limit=1000") else {
-            throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Base URL 无效"])
+            throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: L("Base URL 无效")])
         }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -109,11 +109,11 @@ enum Agent {
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
             throw NSError(domain: "Agent", code: h.statusCode,
-                          userInfo: [NSLocalizedDescriptionKey: "获取失败（\(h.statusCode)）"])
+                          userInfo: [NSLocalizedDescriptionKey: L("获取失败（%d）", h.statusCode)])
         }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = obj["data"] as? [[String: Any]] else {
-            throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法解析模型列表"])
+            throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: L("无法解析模型列表")])
         }
         return list.compactMap { $0["id"] as? String }
     }
@@ -122,6 +122,13 @@ enum Agent {
     这是一张正在调色的照片（已包含当前的调整）。看清画面内容和现在的曝光、白平衡、色彩问题，\
     给出最值得做的调色方向。用一句不超过 30 个字的中文，写成用户对调色助手说的话，\
     例如：压暗过曝的天空，提亮人物，整体暖一点。只输出这句话。
+    """
+
+    static let suggestPromptEN = """
+    This photo is being graded (current edits included). Look at its content and its exposure, \
+    white balance and colour problems, and give the single most worthwhile grading direction, \
+    as one short sentence (under 12 words) the user would say to a grading assistant, \
+    e.g. Darken the blown sky, lift the subject, warm it up a little. Output only that sentence.
     """
 
     static func jpegData(_ cg: CGImage, maxEdge: Int) -> Data? {
@@ -134,7 +141,7 @@ enum Agent {
 
     static func call(system: String, content: Any, maxTokens: Int, settings: Settings) async throws -> String {
         guard let url = URL(string: settings.base + "/v1/messages") else {
-            throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Base URL 无效"])
+            throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: L("Base URL 无效")])
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -152,13 +159,13 @@ enum Agent {
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
             throw NSError(domain: "Agent", code: h.statusCode,
-                          userInfo: [NSLocalizedDescriptionKey: "网关返回 \(h.statusCode)"])
+                          userInfo: [NSLocalizedDescriptionKey: L("网关返回 %d", h.statusCode)])
         }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = obj["content"] as? [[String: Any]],
               let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
         else {
-            throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法解析网关响应"])
+            throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: L("无法解析网关响应")])
         }
         return text
     }

@@ -11,10 +11,10 @@ struct TemplateStrip: View {
         let current = item?.params.style ?? "none"
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("调色模板").font(.headline)
+                Text(L("调色模板")).font(.headline)
                 Spacer()
                 if current != "none" {
-                    Text(String(format: "强度 %.0f%%", (item?.params.styleAmount ?? 1) * 100))
+                    Text(String(format: L("强度 %.0f%%"), (item?.params.styleAmount ?? 1) * 100))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
@@ -38,6 +38,7 @@ struct TemplateStrip: View {
                                         .padding(3)
                                     }
                                 Text(s.name)
+                                    .lineLimit(1).minimumScaleFactor(0.8)
                                     .foregroundStyle(current == s.id ? .primary : .secondary)
                                 Spacer()
                                 if current == s.id {
@@ -55,7 +56,7 @@ struct TemplateStrip: View {
             }
             .scrollIndicators(.automatic)
             if let look = Look.find(current) {
-                BarSlider(label: "强度",
+                BarSlider(label: L("强度"),
                           value: Binding(get: { item?.params.styleAmount ?? 1 },
                                          set: { v in model.mutate(coalesce: "lookAmount") { Look.setAmount(v, &$0) } }),
                           range: 0...1, centered: false, fmt: "%.2f",

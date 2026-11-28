@@ -9,7 +9,7 @@ struct CurvePoint: Equatable, Hashable, Sendable, Codable {
 enum Channel: Int, CaseIterable, Identifiable, Sendable {
     case rgb, red, green, blue
     var id: Int { rawValue }
-    var label: String { ["RGB", "红", "绿", "蓝"][rawValue] }
+    var label: String { ["RGB", L("红"), L("绿"), L("蓝")][rawValue] }
 }
 
 /// Five-point levels like Photos: black, shadows, midtones, highlights, white.

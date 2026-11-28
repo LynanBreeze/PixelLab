@@ -14,33 +14,31 @@ struct SideRail: View {
         GlassEffectContainer(spacing: 12) {
             VStack(spacing: 12) {
                 group {
-                    button("square.and.arrow.up", help: "导出与分享", on: false) { openWindow(id: "export") }
+                    button("square.and.arrow.up", help: L("导出与分享"), on: false) { openWindow(id: "export") }
                 }
 
                 group {
                     ForEach(ToolTab.allCases) { item($0) }
                     Divider().frame(width: 24).padding(.vertical, 1)
                     button(model.panelCollapsed ? "sidebar.trailing" : "sidebar.right",
-                           help: model.panelCollapsed ? "显示调参面板" : "收起调参面板",
+                           help: model.panelCollapsed ? L("显示调参面板") : L("收起调参面板"),
                            on: !model.panelCollapsed) {
                         withAnimation(.smooth(duration: 0.35)) { model.panelCollapsed.toggle() }
                     }
                 }
 
                 group {
-                    button("arrow.uturn.backward", help: "撤销 ⌘Z", on: false) { model.undo() }
+                    button("arrow.uturn.backward", help: L("撤销 ⌘Z"), on: false) { model.undo() }
                         .disabled(!model.canUndo)
-                        .keyboardShortcut("z", modifiers: .command)
-                    button("arrow.uturn.forward", help: "重做 ⇧⌘Z", on: false) { model.redo() }
+                    button("arrow.uturn.forward", help: L("重做 ⇧⌘Z"), on: false) { model.redo() }
                         .disabled(!model.canRedo)
-                        .keyboardShortcut("z", modifiers: [.command, .shift])
                 }
 
                 group {
-                    button("info.circle", help: model.showInfo ? "隐藏图像信息" : "显示图像信息", on: model.showInfo) {
+                    button("info.circle", help: model.showInfo ? L("隐藏图像信息") : L("显示图像信息"), on: model.showInfo) {
                         model.showInfo.toggle()
                     }
-                    button("waveform.path.ecg.rectangle", help: model.showScopes ? "隐藏示波器" : "显示示波器", on: model.showScopes) {
+                    button("waveform.path.ecg.rectangle", help: model.showScopes ? L("隐藏示波器") : L("显示示波器"), on: model.showScopes) {
                         model.showScopes.toggle()
                     }
                 }
@@ -48,16 +46,16 @@ struct SideRail: View {
                 Spacer(minLength: 0)
 
                 group {
-                    button("rectangle.split.2x1", help: "调整前后对比", on: model.compareOn) {
+                    button("rectangle.split.2x1", help: L("调整前后对比"), on: model.compareOn) {
                         withAnimation(.smooth) { model.compareOn.toggle() }
                     }
                 }
 
                 group {
-                    button("sparkles", help: model.agentOpen ? "关闭 AI 对话" : "打开 AI 对话", on: model.agentOpen) {
+                    button("sparkles", help: model.agentOpen ? L("关闭 AI 对话") : L("打开 AI 对话"), on: model.agentOpen) {
                         withAnimation(.smooth(duration: 0.3)) { model.agentOpen.toggle() }
                     }
-                    button("key", help: "API 设置", on: model.showAPISettings) { model.showAPISettings = true }
+                    button("key", help: L("API 设置"), on: model.showAPISettings) { model.showAPISettings = true }
                         .popover(isPresented: $model.showAPISettings, arrowEdge: .leading) {
                             APISettingsView().environment(model)
                         }
@@ -102,7 +100,7 @@ struct SideRail: View {
         .buttonStyle(.plain)
         .foregroundStyle(locked ? .tertiary : selected ? .primary : .secondary)
         .disabled(locked)
-        .help(locked ? "先显示调参面板" : t.label)
+        .help(locked ? L("先显示调参面板") : t.label)
     }
 
     func button(_ icon: String, help: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -137,11 +135,11 @@ struct APISettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("API 设置").font(.headline)
+            Text(L("API 设置")).font(.headline)
             if Vault.available {
                 Picker("", selection: $custom) {
-                    Text("口令").tag(false)
-                    Text("自己的 API").tag(true)
+                    Text(L("口令")).tag(false)
+                    Text(L("自己的 API")).tag(true)
                 }
                 .pickerStyle(.segmented).labelsHidden()
             }
@@ -158,30 +156,30 @@ struct APISettingsView: View {
     var passphrase: some View {
         VStack(alignment: .leading, spacing: 12) {
             if unlocked {
-                Label("已解锁，AI 助手可以使用", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
-                Button("清除口令") {
+                Label(L("已解锁，AI 助手可以使用"), systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                Button(L("清除口令")) {
                     SecretStore.setPassphrase(""); unlocked = false; pass = ""; status = ""
                     model.refreshAPI()
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("口令").font(.caption).foregroundStyle(.secondary)
-                    SecureField("输入口令以使用内置 API", text: $pass)
+                    Text(L("口令")).font(.caption).foregroundStyle(.secondary)
+                    SecureField(L("输入口令以使用内置 API"), text: $pass)
                         .textFieldStyle(.roundedBorder).onSubmit(unlock)
                 }
                 HStack {
                     Text(status).font(.caption).foregroundStyle(.red)
                     Spacer()
-                    Button("解锁", action: unlock).buttonStyle(.glassProminent).disabled(pass.isEmpty)
+                    Button(L("解锁"), action: unlock).buttonStyle(.glassProminent).disabled(pass.isEmpty)
                 }
             }
-            Text("内置的 API 已加密，输入口令后才能使用。也可以切换到「自己的 API」。")
+            Text(L("内置的 API 已加密，输入口令后才能使用。也可以切换到「自己的 API」。"))
                 .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     func unlock() {
-        if Vault.unlock(pass) { unlocked = true; status = ""; pass = "" } else { status = "口令不对" }
+        if Vault.unlock(pass) { unlocked = true; status = ""; pass = "" } else { status = L("口令不对") }
         model.refreshAPI()
     }
 
@@ -193,14 +191,14 @@ struct APISettingsView: View {
                 Text("API Key").font(.caption).foregroundStyle(.secondary)
                 SecureField("sk-…", text: $key).textFieldStyle(.roundedBorder)
             }
-            Text("Anthropic 兼容接口。Key 加密保存在本机 App 数据中。")
+            Text(L("Anthropic 兼容接口。Key 加密保存在本机 App 数据中。"))
                 .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text(status).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("保存") {
+                Button(L("保存")) {
                     SecretStore.set(key.trimmingCharacters(in: .whitespacesAndNewlines))
-                    status = Agent.loadSettings() == nil ? "缺少 API Key" : "已保存"
+                    status = Agent.loadSettings() == nil ? L("缺少 API Key") : L("已保存")
                     model.refreshAPI()
                 }
                 .buttonStyle(.glassProminent)
@@ -212,15 +210,15 @@ struct APISettingsView: View {
         let s = Agent.loadSettings()
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("模型").font(.subheadline.weight(.semibold))
+                Text(L("模型")).font(.subheadline.weight(.semibold))
                 Spacer()
                 if fetching { ProgressView().controlSize(.small) }
-                Button(modelList.isEmpty ? "获取模型列表" : "刷新列表", action: fetchModels)
+                Button(modelList.isEmpty ? L("获取模型列表") : L("刷新列表"), action: fetchModels)
                     .disabled(fetching)
             }
-            modelField("推理模型", "对话调色，读懂要求并改参数", $modelName, current: s?.model)
-            modelField("识图模型", "看照片给出调色建议，需支持图片输入", $visionName, current: s?.visionModel)
-            Text(fetchStatus.isEmpty ? "留空使用默认。识图模型选快一点的，建议出得更快。" : fetchStatus)
+            modelField(L("推理模型"), L("对话调色，读懂要求并改参数"), $modelName, current: s?.model)
+            modelField(L("识图模型"), L("看照片给出调色建议，需支持图片输入"), $visionName, current: s?.visionModel)
+            Text(fetchStatus.isEmpty ? L("留空使用默认。识图模型选快一点的，建议出得更快。") : fetchStatus)
                 .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
         .onChange(of: modelName) { model.refreshAPI() }
@@ -235,9 +233,9 @@ struct APISettingsView: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary).help(hint)
             HStack(spacing: 6) {
-                TextField(current ?? "默认", text: v).textFieldStyle(.roundedBorder)
+                TextField(current ?? L("默认"), text: v).textFieldStyle(.roundedBorder)
                 Menu {
-                    Button("默认") { v.wrappedValue = "" }
+                    Button(L("默认")) { v.wrappedValue = "" }
                     if !list.isEmpty { Divider() }
                     ForEach(list, id: \.self) { id in
                         Button { v.wrappedValue = id } label: {
@@ -249,22 +247,22 @@ struct APISettingsView: View {
                 } label: { Image(systemName: "chevron.up.chevron.down") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .disabled(list.isEmpty)
-                .help(list.isEmpty ? "先获取模型列表" : "从列表中选择")
+                .help(list.isEmpty ? L("先获取模型列表") : L("从列表中选择"))
             }
         }
     }
 
     func fetchModels() {
-        guard let s = Agent.loadSettings() else { fetchStatus = "请先绑定 API"; return }
+        guard let s = Agent.loadSettings() else { fetchStatus = L("请先绑定 API"); return }
         fetching = true; fetchStatus = ""
         Task {
             defer { fetching = false }
             do {
                 let ids = try await Agent.listModels(base: s.base, key: s.key)
                 modelList = ids.joined(separator: "\n")
-                fetchStatus = ids.isEmpty ? "接口没有返回模型" : "共 \(ids.count) 个模型"
+                fetchStatus = ids.isEmpty ? L("接口没有返回模型") : L("共 %d 个模型", ids.count)
             } catch {
-                fetchStatus = error.localizedDescription + "。也可以直接手动填写模型名。"
+                fetchStatus = error.localizedDescription + L("。也可以直接手动填写模型名。")
             }
         }
     }

@@ -81,7 +81,7 @@ final class RenderService {
                 }
             } while pending.contains(id)
             inFlight.remove(id)
-            item.state = ok ? .ready : .failed("无法解码")
+            item.state = ok ? .ready : .failed(L("无法解码"))
             scheduleTemplates(item)
         }
     }

@@ -28,23 +28,23 @@ enum AgentRunner {
         defer { model.agentBusy = false }
 
         guard let settings = Agent.loadSettings() else {
-            model.chat.append(ChatMessage(role: "assistant", text: "⚠️ 还没有配置 API，点右下角的钥匙按钮，输入口令或填写自己的 API"))
+            model.chat.append(ChatMessage(role: "assistant", text: L("⚠️ 还没有配置 API，点右下角的钥匙按钮，输入口令或填写自己的 API")))
             return
         }
         guard !model.images.isEmpty else {
-            model.chat.append(ChatMessage(role: "assistant", text: "先点左上角的 + 导入照片"))
+            model.chat.append(ChatMessage(role: "assistant", text: L("先点左上角的 + 导入照片")))
             return
         }
         for i in model.selectedItems { await RenderService.shared.ensureDefaults(i) }
         do {
-            let raw = try await Agent.send(userText: context(model) + "\n\n用户: " + trimmed, settings: settings)
+            let raw = try await Agent.send(userText: context(model) + (Loc.isChinese ? "" : "\n\n(The app UI is in English: write `reply` in English.)") + "\n\n用户: " + trimmed, settings: settings)
             guard let obj = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
-                throw NSError(domain: "Agent", code: 3, userInfo: [NSLocalizedDescriptionKey: "回复不是 JSON"])
+                throw NSError(domain: "Agent", code: 3, userInfo: [NSLocalizedDescriptionKey: L("回复不是 JSON")])
             }
             let actions = obj["actions"] as? [[String: Any]] ?? []
             let notes = await apply(actions, model: model)
             let reply = (obj["reply"] as? String ?? "") + (notes.isEmpty ? "" : "\n" + notes.joined(separator: "\n"))
-            model.chat.append(ChatMessage(role: "assistant", text: reply.isEmpty ? "好了" : reply))
+            model.chat.append(ChatMessage(role: "assistant", text: reply.isEmpty ? L("好了") : reply))
         } catch {
             model.chat.append(ChatMessage(role: "assistant", text: "⚠️ \(error.localizedDescription)"))
         }
@@ -189,7 +189,7 @@ enum AgentRunner {
                 }
             case "curve":
                 guard let c = channels.firstIndex(of: a["channel"] as? String ?? "rgb"), let pts = points(a["points"]) else {
-                    notes.append("（曲线参数无效，已跳过）"); continue
+                    notes.append(L("（曲线参数无效，已跳过）")); continue
                 }
                 edit(targets(a, model)) { _, p in p.grade.curves[c] = pts }
             case "levels":
@@ -200,7 +200,7 @@ enum AgentRunner {
                 }
             case "selective":
                 guard let c = hues.firstIndex(of: a["color"] as? String ?? "") else {
-                    notes.append("（可选颜色的颜色名无效，已跳过）"); continue
+                    notes.append(L("（可选颜色的颜色名无效，已跳过）")); continue
                 }
                 edit(targets(a, model)) { _, p in
                     if let v = num(a["hue"]) { p.grade.selective[c].hue = min(1, max(-1, v)) }
@@ -231,13 +231,13 @@ enum AgentRunner {
                         i.params.straighten = ang; touched.insert(i.id); found += 1
                     }
                 }
-                if found < items.count { notes.append("（自动拉直：\(found)/\(items.count) 张识别到水平线）") }
+                if found < items.count { notes.append(L("（自动拉直：%d/%d 张识别到水平线）", found, items.count)) }
             case "reset":
                 let what = a["what"] as? String ?? "all"
                 edit(targets(a, model)) { i, p in reset(&p, what, i.defaults ?? Params()) }
             case "copy":
                 guard let from = a["from"] as? String, let src = model.images.first(where: { $0.name == from }) else {
-                    notes.append("（找不到要复制的照片）"); continue
+                    notes.append(L("（找不到要复制的照片）")); continue
                 }
                 let to = (names(a["to"]).map { n in model.images.filter { n.contains($0.name) } } ?? model.selectedItems)
                     .filter { $0.id != src.id }
@@ -277,7 +277,7 @@ enum AgentRunner {
                 }
                 model.selection = Set(pick.map(\.id))
                 for i in pick { await RenderService.shared.ensureDefaults(i) }
-                if pick.isEmpty { notes.append("（没有符合条件的照片）") }
+                if pick.isEmpty { notes.append(L("（没有符合条件的照片）")) }
             case "tab":
                 let tabs = ["exposure": ToolTab.exposure, "color": .color, "detail": .detail, "transform": .transform]
                 if let t = tabs[a["tab"] as? String ?? ""] {
@@ -291,7 +291,7 @@ enum AgentRunner {
             case "export":
                 model.exportRequested = true
             default:
-                if !op.isEmpty { notes.append("（不支持的操作 \(op)）") }
+                if !op.isEmpty { notes.append(L("（不支持的操作 %@）", op)) }
             }
         }
         let changed = model.images.filter { touched.contains($0.id) }

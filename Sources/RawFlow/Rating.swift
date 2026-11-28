@@ -5,7 +5,7 @@ import SwiftUI
 enum Flag: Int, Sendable {
     case none, pick, reject
     var icon: String { ["flag.slash", "flag.fill", "xmark.circle.fill"][rawValue] }
-    var label: String { ["无旗标", "留用", "排除"][rawValue] }
+    var label: String { [L("无旗标"), L("留用"), L("弃用")][rawValue] }
 }
 
 /// Colour labels, keys 6–9 like Lightroom. Stored in xmp:Label with the
@@ -14,7 +14,7 @@ enum ColorLabel: Int, CaseIterable, Identifiable, Sendable {
     case none, red, yellow, green, blue, purple
     var id: Int { rawValue }
     var xmp: String { ["", "Red", "Yellow", "Green", "Blue", "Purple"][rawValue] }
-    var label: String { ["无色标", "红色", "黄色", "绿色", "蓝色", "紫色"][rawValue] }
+    var label: String { [L("无色标"), L("红色"), L("黄色"), L("绿色"), L("蓝色"), L("紫色")][rawValue] }
     var key: String { ["", "red", "yellow", "green", "blue", "purple"][rawValue] }
     var color: Color { [.clear, .red, .yellow, .green, .blue, .purple][rawValue] }
     /// Keys 6, 7, 8, 9.
@@ -113,7 +113,7 @@ struct PhotoInfo: Sendable {
         i.lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux[kCGImagePropertyExifAuxLensModel] as? String ?? ""
         if let f = exif[kCGImagePropertyExifFocalLength] as? Double {
             i.focal = "\(fmt(f)) mm"
-            if let e = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Int, e != Int(f) { i.focal += "（等效 \(e) mm）" }
+            if let e = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Int, e != Int(f) { i.focal += L("（等效 %d mm）", e) }
         }
         if let a = exif[kCGImagePropertyExifFNumber] as? Double { i.aperture = "ƒ/\(fmt(a))" }
         if let t = exif[kCGImagePropertyExifExposureTime] as? Double {
