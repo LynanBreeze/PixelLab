@@ -1,0 +1,107 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) var model
+    @State private var viewer = ViewerState()
+    @State private var overlayHeight: CGFloat = 0
+    @State private var lastResize = Date.distantPast
+    @AppStorage("scope.kinds") private var scopeKinds = "waveform,vectorscope"
+
+    /// With a waveform or parade open the photo moves down out of its way.
+    var avoidScopes: Bool {
+        model.showScopes && model.selection.count == 1
+            && scopeKinds.split(separator: ",").contains { $0 == "waveform" || $0 == "parade" }
+    }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(white: 0.12), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
+            WindowChrome().frame(height: 30).frame(maxHeight: .infinity, alignment: .top)
+            ZoomedPhoto()
+            layout
+            CropOverlay()
+            PerspectiveOverlay()
+            DropperOverlay()
+        }
+        .coordinateSpace(name: "root")
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in lastResize = .now }
+        .onAppear { model.installKeys() }
+        .onChange(of: model.renderSkip) { _, skip in
+            RenderService.shared.skip = skip
+            withAnimation(.smooth) { viewer.reset() }
+            RenderService.shared.render(model.selectedItems)
+        }
+        .overlay(alignment: .topLeading) { libraryToggle }
+        .environment(viewer)
+        .ignoresSafeArea(edges: .top)
+        .background {
+            Button("") { model.selection = Set(model.images.map(\.id)) }
+                .keyboardShortcut("a", modifiers: .command).hidden()
+        }
+    }
+
+    /// Sits beside the traffic lights, like the sidebar button in Finder.
+    var libraryToggle: some View {
+        Button {
+            withAnimation(.smooth(duration: 0.3)) { model.libraryCollapsed.toggle() }
+        } label: {
+            Image(systemName: "sidebar.left").font(.system(size: 13))
+                .frame(width: 30, height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(model.libraryCollapsed ? .primary : .secondary)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .help(model.libraryCollapsed ? "显示图库" : "隐藏图库")
+        .padding(.leading, 82).padding(.top, 3)
+    }
+
+    var layout: some View {
+        HStack(spacing: 0) {
+            if !model.libraryCollapsed {
+                LibraryPanel().background(.ultraThinMaterial)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                Divider()
+            }
+            // Center: photo with the chat bar floating at the bottom. The panel
+            // sits beside it, so switching tabs never moves the photo.
+            ZStack(alignment: .bottom) {
+                Viewer()
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("root")) } action: { r in
+                        // Panels opening or closing carry the photo along;
+                        // a window resize must track the cursor with no lag.
+                        let resizing = Date.now.timeIntervalSince(lastResize) < 0.25
+                        withAnimation(resizing ? nil : .smooth(duration: 0.3)) {
+                            viewer.frame = r
+                            viewer.clamp()
+                        }
+                    }
+                    .padding(.top, avoidScopes ? max(36, overlayHeight + 32) : 36).padding(.horizontal, 16)
+                    .padding(.bottom, model.agentOpen ? 96 : 16)
+                if model.agentOpen {
+                    ChatBar().padding(.horizontal, 24).padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let item = model.primarySelection, model.selection.count == 1 {
+                    PhotoOverlays(item: item)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { overlayHeight = $0 }
+                        .padding(.top, 40).padding(.leading, 16)
+                }
+            }
+            .animation(.smooth(duration: 0.3), value: avoidScopes)
+            .overlay(alignment: .top) { DropperBar().padding(.top, 14) }
+            .animation(.smooth(duration: 0.3), value: model.dropperGroup)
+            .frame(maxWidth: .infinity)
+
+            HStack(spacing: 10) {
+                if !model.panelCollapsed {
+                    ToolPanel().padding(.top, 24)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                SideRail().padding(.top, 24)
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+}

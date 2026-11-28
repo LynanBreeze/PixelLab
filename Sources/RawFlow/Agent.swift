@@ -1,0 +1,95 @@
+import Foundation
+
+/// Calls the company Anthropic-compatible gateway and turns a natural-language
+/// request into structured parameter changes for the selected photos.
+enum Agent {
+    struct Settings {
+        let key: String
+        let base: String   // e.g. https://api.anthropic.com
+        let model: String
+    }
+
+    /// Order: the user's own key, then the bundled one once unlocked, then ~/.claude/settings.json.
+    static func loadSettings() -> Settings? {
+        let d = UserDefaults.standard
+        if nonEmpty(SecretStore.get()) == nil, let v = Vault.unlocked() {
+            return Settings(key: v.key, base: v.base, model: v.model)
+        }
+        let fb = claudeEnv()
+        let key = nonEmpty(SecretStore.get()) ?? fb["ANTHROPIC_API_KEY"]
+        var base = nonEmpty(d.string(forKey: "agent.base")) ?? fb["ANTHROPIC_BASE_URL"] ?? "https://api.anthropic.com"
+        while base.hasSuffix("/") { base.removeLast() }
+        let model = nonEmpty(d.string(forKey: "agent.model")) ?? "claude-opus-5-5"
+        guard let key, !key.isEmpty else { return nil }
+        return Settings(key: key, base: base, model: model)
+    }
+
+    static func claudeEnv() -> [String: String] {
+        let path = NSHomeDirectory() + "/.claude/settings.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let env = obj["env"] as? [String: Any]
+        else { return [:] }
+        return env.compactMapValues { $0 as? String }
+    }
+
+    private static func nonEmpty(_ s: String?) -> String? {
+        guard let s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        return s
+    }
+
+    /// The skill shipped in the app bundle; falls back to this short prompt.
+    static var skill: String {
+        if let u = Bundle.main.url(forResource: "agent-skill", withExtension: "md"),
+           let t = try? String(contentsOf: u, encoding: .utf8) { return t }
+        return fallbackPrompt
+    }
+
+    static let fallbackPrompt = """
+    You control PixelLab, a macOS RAW photo editor built on Apple RAW (CIRAWFilter).
+    Parameters (units like Lightroom):
+    exposure EV -5..5 (0 = as shot); contrast -1..1; boost 0..1 (RAW base curve, default 1);
+    highlights/shadows/whites/blacks -1..1; temperature Kelvin 2000..12000 (absolute white balance);
+    tint -150..150 (absolute); saturation/vibrance -1..1; sharpness/detail/luminanceNR/colorNR 0..1; film grain grainAmount/grainSize/grainRoughness 0..1;
+    straighten degrees -15..15; vignette -1..1; style one of none|autumn_film|cool_matte|japanese|teal_orange|bw_classic|fade (a look template: it writes its own changes into the sliders, curves and selective colour); styleAmount 0..1 (template strength).
+    The user message lists each selected image with its current values.
+    Respond ONLY with JSON: {"reply":"<short Chinese reply>","actions":[{"op":"set","image":"<name or *>", <param>:<value>, ...}]}
+    Values are absolute targets, not deltas. "image":"*" means every selected image; use per-image actions when images need different values.
+    Only include parameters to change. Reply under 40 Chinese characters.
+    """
+
+    static func send(userText: String, settings: Settings) async throws -> String {
+        guard let url = URL(string: settings.base + "/v1/messages") else {
+            throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Base URL 无效"])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(settings.key)", forHTTPHeaderField: "Authorization")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        let body: [String: Any] = [
+            "model": settings.model,
+            "max_tokens": 2000,
+            "system": skill,
+            "messages": [["role": "user", "content": userText]],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, _) = try await URLSession.shared.data(for: req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = obj["content"] as? [[String: Any]],
+              let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
+        else {
+            throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法解析网关响应"])
+        }
+        return extractJSON(text)
+    }
+
+    /// Strip markdown fences / surrounding prose to isolate the JSON object.
+    private static func extractJSON(_ s: String) -> String {
+        if let start = s.firstIndex(of: "{"), let end = s.lastIndex(of: "}") {
+            return String(s[start...end])
+        }
+        return s
+    }
+}

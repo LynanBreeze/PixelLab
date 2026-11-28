@@ -1,0 +1,329 @@
+import SwiftUI
+import Observation
+
+struct ChatMessage: Identifiable {
+    let id = UUID()
+    let role: String   // "user" | "assistant"
+    var text: String
+}
+
+@Observable
+@MainActor
+final class AppModel {
+    var images: [ImageItem] = []
+    var selection: Set<UUID> = []
+    var libraryView: LibraryView = .grid
+
+    var tab: ToolTab = .exposure
+    var tabForward = true
+    var panelCollapsed = false
+    var libraryCollapsed = UserDefaults.standard.bool(forKey: "libraryCollapsed") {
+        didSet { UserDefaults.standard.set(libraryCollapsed, forKey: "libraryCollapsed") }
+    }
+
+    enum TransformTool { case crop, perspective }
+    var transformTool: TransformTool = .crop
+    var transformEditing: Bool { tab == .transform && !panelCollapsed && selection.count == 1 }
+    /// Crop handles are shown on the photo while the transform panel is open.
+    var cropEditing: Bool { transformEditing && transformTool == .crop }
+    var perspectiveEditing: Bool { transformEditing && transformTool == .perspective }
+    var renderSkip: RenderSkip {
+        perspectiveEditing ? [.crop, .straighten] : cropEditing ? [.crop] : []
+    }
+
+    /// Eyedropper mode; nil = off.
+    var dropper: DropperMode?
+    /// What the last eyedropper press picked, shown in the dropper bar.
+    var dropperNote = ""
+    var dropperGroup: DropperGroup? { dropper?.group }
+    var dropperActive: Bool { dropper != nil && selection.count == 1 && !transformEditing }
+    /// Shared with the editors so the eyedropper can switch them.
+    var curveChannel: Channel = .rgb
+    var selectiveSlot = 0
+
+    func toggleDropper(_ g: DropperGroup) {
+        setDropper(dropperGroup == g ? nil : g.modes[0])
+    }
+
+    func setDropper(_ m: DropperMode?) {
+        dropper = m
+        dropperNote = ""
+        if case .curve(let c) = m { curveChannel = c }
+    }
+
+    /// Settings copied from the library context menu.
+    var copiedParams: Params?
+
+    var compareOn = false
+    var showInfo = UserDefaults.standard.bool(forKey: "overlay.info") {
+        didSet { UserDefaults.standard.set(showInfo, forKey: "overlay.info") }
+    }
+    var showScopes = UserDefaults.standard.bool(forKey: "overlay.scopes") {
+        didSet { UserDefaults.standard.set(showScopes, forKey: "overlay.scopes") }
+    }
+    var compareSplit = 0.5
+
+    var agentOpen = true
+    /// Set by the agent; SideRail opens the export window and clears it.
+    var exportRequested = false
+    var chatExpanded = false
+    var chat: [ChatMessage] = []
+    var agentBusy = false
+
+    var exporting = false
+    var exportProgress = 0.0
+    var exportStatus = ""
+
+    var selectedItems: [ImageItem] { images.filter { selection.contains($0.id) } }
+    var primarySelection: ImageItem? { images.first { selection.contains($0.id) } }
+
+    func importFolder(_ folder: URL) {
+        let exts: Set<String> = ["arw", "raw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2"]
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?
+            .filter { exts.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+        var added: [ImageItem] = []
+        for f in files where !images.contains(where: { $0.url == f }) {
+            let item = ImageItem(url: f)
+            images.append(item)
+            added.append(item)
+        }
+        Task.detached(priority: .utility) {
+            for item in added {
+                let (r, fl) = RatingStore.read(item.url)
+                let info = PhotoInfo.read(item.url)
+                await MainActor.run { item.rating = r; item.flag = fl; item.info = info }
+            }
+        }
+        if selection.isEmpty, let first = images.first { selection = [first.id] }
+    }
+
+    /// Last plain or ⌘ click; ⇧ extends the range from here.
+    private var anchor: UUID?
+
+    /// Finder rules: click selects one, ⌘ toggles one, ⇧ selects the range from
+    /// the anchor (⌘⇧ adds that range to the current selection).
+    func select(_ item: ImageItem, modifiers: NSEvent.ModifierFlags) {
+        let cmd = modifiers.contains(.command), shift = modifiers.contains(.shift)
+        if shift, let a = anchor, let i = images.firstIndex(where: { $0.id == a }),
+           let j = images.firstIndex(where: { $0.id == item.id }) {
+            let range = Set(images[min(i, j)...max(i, j)].map(\.id))
+            selection = cmd ? selection.union(range) : range
+            return
+        }
+        if cmd {
+            if selection.contains(item.id) { selection.remove(item.id) } else { selection.insert(item.id) }
+        } else {
+            selection = [item.id]
+        }
+        anchor = item.id
+    }
+
+    func switchTab(_ t: ToolTab) {
+        guard t != tab else { return }
+        // Set the direction first so the outgoing panel picks it up too.
+        tabForward = t.rawValue > tab.rawValue
+        dropper = nil
+        transformTool = .crop
+        Task { @MainActor in
+            withAnimation(.smooth(duration: 0.35)) { self.tab = t }
+        }
+    }
+
+    /// Writes only this one parameter into every selected image.
+    func set(_ key: WritableKeyPath<Params, Double>, _ v: Double) {
+        mutate(coalesce: key) { $0[keyPath: key] = v }
+    }
+
+    /// Resets one parameter, each image back to its own as-shot value.
+    func reset(_ key: WritableKeyPath<Params, Double>) {
+        resetGroup { p, d in p[keyPath: key] = d[keyPath: key] }
+    }
+
+    /// Resets several parameters at once (one undo step). `apply` copies the
+    /// wanted fields from each image's as-shot defaults into its params.
+    func resetGroup(_ apply: (inout Params, Params) -> Void) {
+        record(nil)
+        for i in selectedItems { apply(&i.params, i.defaults ?? Params()) }
+        RenderService.shared.render(selectedItems)
+    }
+
+    func resetGroup(_ keys: [WritableKeyPath<Params, Double>]) {
+        resetGroup { p, d in for k in keys { p[keyPath: k] = d[keyPath: k] } }
+    }
+
+    /// `coalesce`: successive changes to the same control within a short pause
+    /// merge into a single undo step, so one slider drag undoes in one go.
+    func mutate(coalesce: AnyHashable? = nil, _ f: (inout Params) -> Void) {
+        record(coalesce)
+        for i in selectedItems { f(&i.params) }
+        RenderService.shared.render(selectedItems)
+    }
+
+    /// Like `mutate`, but the closure also sees which image it is changing.
+    func mutateEach(coalesce: AnyHashable? = nil, _ f: (ImageItem, inout Params) -> Void) {
+        record(coalesce)
+        for i in selectedItems { f(i, &i.params) }
+        RenderService.shared.render(selectedItems)
+    }
+
+    // MARK: stars and flags
+
+    /// Applies to every selected photo and writes each one's XMP sidecar.
+    func setRating(_ r: Int, for items: [ImageItem]? = nil) {
+        for i in items ?? selectedItems {
+            i.rating = i.rating == r && (items ?? selectedItems).count == 1 ? 0 : r
+            RatingStore.write(i.url, rating: i.rating, flag: i.flag)
+        }
+    }
+
+    func setFlag(_ f: Flag, for items: [ImageItem]? = nil) {
+        for i in items ?? selectedItems {
+            i.flag = f
+            RatingStore.write(i.url, rating: i.rating, flag: i.flag)
+        }
+    }
+
+    /// Lightroom keys: 0–5 stars, P pick, X reject, U unflag. Ignored while typing.
+    private var keyMonitor: Any?
+    func installKeys() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control),
+                  !(NSApp.keyWindow?.firstResponder is NSText), !self.selection.isEmpty,
+                  let c = e.charactersIgnoringModifiers?.lowercased() else { return e }
+            if let n = Int(c), (0...5).contains(n) { self.setRating(n); return nil }
+            switch c {
+            case "p": self.setFlag(.pick)
+            case "x": self.setFlag(.reject)
+            case "u": self.setFlag(.none)
+            default: return e
+            }
+            return nil
+        }
+    }
+
+    // MARK: copy / paste / sync
+
+    /// Right-clicking an image inside the selection acts on the selection;
+    /// outside it, on that image alone (like Finder).
+    func targets(for item: ImageItem) -> [ImageItem] {
+        selection.contains(item.id) ? selectedItems : [item]
+    }
+
+    func copySettings(_ item: ImageItem) { copiedParams = item.params }
+
+    /// Writes `src` into each image. Crop, rotation and perspective belong to
+    /// one frame, so they are kept unless `transform` is set.
+    func paste(_ src: Params, to items: [ImageItem], transform: Bool) {
+        let items = items
+        guard !items.isEmpty else { return }
+        record(nil, items: items)
+        for i in items {
+            var p = src
+            if !transform {
+                p.quarterTurns = i.params.quarterTurns
+                p.flipH = i.params.flipH
+                p.straighten = i.params.straighten
+                p.guides = i.params.guides
+                p.crop = i.params.crop
+                p.aspect = i.params.aspect
+            }
+            i.params = p
+        }
+        RenderService.shared.render(items)
+    }
+
+    func mutateItem(_ item: ImageItem, _ f: (inout Params) -> Void) {
+        let saved = selection
+        selection = [item.id]
+        mutate(f)
+        selection = saved
+    }
+
+    /// Largest crop of this aspect ratio, centered on the current crop.
+    func applyAspect(_ id: String, imageSize: CGSize) {
+        mutate { p in
+            p.aspect = id
+            guard let r = CropAspect.ratio(id, imageSize: imageSize) else { return }
+            p.crop = Self.fit(ratio: r, around: p.crop, imageSize: imageSize)
+        }
+    }
+
+    func flipAspect(imageSize: CGSize) {
+        guard let a = primarySelection?.params.aspect, a != "free", a != "1:1" else { return }
+        applyAspect(a.hasSuffix("|v") ? String(a.dropLast(2)) : a + "|v", imageSize: imageSize)
+    }
+
+    static func fit(ratio r: Double, around c: CGRect, imageSize s: CGSize) -> CGRect {
+        let iw = max(1, s.width), ih = max(1, s.height)
+        // Normalized width/height that give pixel aspect r, as large as fits.
+        var w = 1.0, h = iw / (r * ih)
+        if h > 1 { h = 1; w = r * ih / iw }
+        let cx = min(1 - w / 2, max(w / 2, c.midX)), cy = min(1 - h / 2, max(h / 2, c.midY))
+        return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+
+    // MARK: undo / redo
+
+    private typealias Snapshot = [UUID: Params]
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
+    private var lastKey: AnyHashable?
+    private var lastTime = Date.distantPast
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
+    /// One undo step covering every photo, for multi-step agent replies.
+    func checkpoint() { record(nil, items: images) }
+
+    private func snapshot(_ items: [ImageItem]) -> Snapshot {
+        Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.params) })
+    }
+
+    private func record(_ key: AnyHashable?, items: [ImageItem]? = nil) {
+        let now = Date()
+        defer { lastKey = key; lastTime = now }
+        if let key, key == lastKey, now.timeIntervalSince(lastTime) < 0.8 { return }
+        undoStack.append(snapshot(items ?? selectedItems))
+        if undoStack.count > 200 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    private func restore(_ s: Snapshot) -> Snapshot {
+        let items = images.filter { s[$0.id] != nil }
+        let current = snapshot(items)
+        for i in items { i.params = s[i.id]! }
+        RenderService.shared.render(items)
+        lastKey = nil
+        return current
+    }
+
+    func undo() {
+        guard let s = undoStack.popLast() else { return }
+        redoStack.append(restore(s))
+    }
+
+    func redo() {
+        guard let s = redoStack.popLast() else { return }
+        undoStack.append(restore(s))
+    }
+
+    /// Renders full-size files for the given images into `folder`.
+    func renderExports(_ items: [ImageItem], options: ExportOptions, to folder: URL) async -> [URL] {
+        exporting = true
+        exportProgress = 0
+        var out: [URL] = []
+        for (n, item) in items.enumerated() {
+            await RenderService.shared.ensureDefaults(item)
+            exportStatus = "正在处理 \(n + 1)/\(items.count) · \(item.name)"
+            if let u = await Renderer.shared.export(url: item.url, params: item.params, folder: folder, options: options) {
+                out.append(u)
+            }
+            exportProgress = Double(n + 1) / Double(items.count)
+        }
+        exporting = false
+        exportStatus = out.count == items.count ? "" : "\(items.count - out.count) 张处理失败"
+        return out
+    }
+}

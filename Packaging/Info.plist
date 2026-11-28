@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>PixelLab</string>
+	<key>CFBundleExecutable</key>
+	<string>PixelLab</string>
+	<key>CFBundleIconFile</key>
+	<string>RawFlow</string>
+	<key>CFBundleIconName</key>
+	<string>RawFlow</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.rawflow.app</string>
+	<key>CFBundleName</key>
+	<string>PixelLab</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>PixelLab 需要把导出的照片添加到你的照片图库。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>PixelLab 需要把导出的照片添加到你的照片图库。</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

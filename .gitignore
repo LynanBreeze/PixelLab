@@ -1,0 +1,11 @@
+.build/
+dist/
+*.app/
+.DS_Store
+.swiftpm/
+# Bundled company API settings, sealed with a passphrase; kept local only.
+Resources/agent.sealed
+# Screenshots taken while developing.
+*.png
+!Icon/**/*.png
+shot.*

@@ -1,0 +1,101 @@
+import Foundation
+import ImageIO
+
+enum Flag: Int, Sendable {
+    case none, pick, reject
+    var icon: String { ["flag.slash", "flag.fill", "xmark.circle.fill"][rawValue] }
+    var label: String { ["无旗标", "留用", "排除"][rawValue] }
+}
+
+/// Stars and flags live in an XMP sidecar (`DSC0001.xmp`) beside the RAW, the
+/// convention Lightroom, Bridge and Capture One read. Other tags already in an
+/// existing sidecar are kept. Stars go to xmp:Rating (reject = -1, as Bridge
+/// does); pick/reject also goes to pixellab:Flag so a reject keeps its stars.
+enum RatingStore {
+    static let ns = "http://ns.pixellab.app/1.0/"
+
+    static func sidecar(_ raw: URL) -> URL { raw.deletingPathExtension().appendingPathExtension("xmp") }
+
+    static func read(_ raw: URL) -> (Int, Flag) {
+        let side = sidecar(raw)
+        if let d = try? Data(contentsOf: side), let m = CGImageMetadataCreateFromXMPData(d as CFData) {
+            return parse(m)
+        }
+        if let src = CGImageSourceCreateWithURL(raw as CFURL, nil),
+           let m = CGImageSourceCopyMetadataAtIndex(src, 0, nil) {
+            return parse(m)
+        }
+        return (0, .none)
+    }
+
+    private static func parse(_ m: CGImageMetadata) -> (Int, Flag) {
+        let r = (CGImageMetadataCopyStringValueWithPath(m, nil, "xmp:Rating" as CFString) as String?).flatMap(Int.init) ?? 0
+        let f = (CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Flag" as CFString) as String?).flatMap(Int.init)
+        let stars = (CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Stars" as CFString) as String?).flatMap(Int.init)
+        if let f, let flag = Flag(rawValue: f) { return (stars ?? max(0, r), flag) }
+        return r < 0 ? (0, .reject) : (min(5, r), .none)
+    }
+
+    static func write(_ raw: URL, rating: Int, flag: Flag) {
+        let side = sidecar(raw)
+        let m: CGMutableImageMetadata
+        if let d = try? Data(contentsOf: side), let old = CGImageMetadataCreateFromXMPData(d as CFData),
+           let c = CGImageMetadataCreateMutableCopy(old) {
+            m = c
+        } else {
+            m = CGImageMetadataCreateMutable()
+        }
+        CGImageMetadataRegisterNamespaceForPrefix(m, ns as CFString, "pixellab" as CFString, nil)
+        let r = flag == .reject ? -1 : rating
+        CGImageMetadataSetValueWithPath(m, nil, "xmp:Rating" as CFString, "\(r)" as CFString)
+        CGImageMetadataSetValueWithPath(m, nil, "pixellab:Stars" as CFString, "\(rating)" as CFString)
+        CGImageMetadataSetValueWithPath(m, nil, "pixellab:Flag" as CFString, "\(flag.rawValue)" as CFString)
+        if let out = CGImageMetadataCreateXMPData(m, nil) as Data? {
+            try? out.write(to: side, options: .atomic)
+        }
+    }
+}
+
+/// Shooting data shown in the image info overlay.
+struct PhotoInfo: Sendable {
+    var camera = "", lens = ""
+    var focal = "", aperture = "", shutter = "", iso = "", bias = ""
+    var date = "", size = "", file = ""
+
+    static func read(_ url: URL) -> PhotoInfo {
+        var i = PhotoInfo()
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return i }
+        let exif = p[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        let tiff = p[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        let aux = p[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
+        let make = (tiff[kCGImagePropertyTIFFMake] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let model = (tiff[kCGImagePropertyTIFFModel] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        i.camera = model.lowercased().hasPrefix(make.lowercased()) ? model : [make, model].filter { !$0.isEmpty }.joined(separator: " ")
+        i.lens = exif[kCGImagePropertyExifLensModel] as? String ?? aux[kCGImagePropertyExifAuxLensModel] as? String ?? ""
+        if let f = exif[kCGImagePropertyExifFocalLength] as? Double {
+            i.focal = "\(fmt(f)) mm"
+            if let e = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Int, e != Int(f) { i.focal += "（等效 \(e) mm）" }
+        }
+        if let a = exif[kCGImagePropertyExifFNumber] as? Double { i.aperture = "ƒ/\(fmt(a))" }
+        if let t = exif[kCGImagePropertyExifExposureTime] as? Double {
+            i.shutter = t >= 1 ? "\(fmt(t)) s" : "1/\(Int((1 / t).rounded())) s"
+        }
+        if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Int])?.first { i.iso = "ISO \(iso)" }
+        if let b = exif[kCGImagePropertyExifExposureBiasValue] as? Double { i.bias = String(format: "%+.1f EV", b) }
+        if let d = exif[kCGImagePropertyExifDateTimeOriginal] as? String {
+            let parts = d.split(separator: " ")
+            i.date = parts.first.map { $0.replacingOccurrences(of: ":", with: "-") + (parts.count > 1 ? " " + parts[1] : "") } ?? d
+        }
+        if let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int {
+            i.size = "\(w) × \(h) · \(String(format: "%.1f", Double(w * h) / 1e6)) MP"
+        }
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        i.file = "\(url.pathExtension.uppercased()) · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
+        return i
+    }
+
+    private static func fmt(_ v: Double) -> String {
+        v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+    }
+}

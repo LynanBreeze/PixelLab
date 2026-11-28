@@ -1,0 +1,271 @@
+import SwiftUI
+
+/// Panel width is shared by every tab and set by dragging the panel's left edge.
+let panelWidthRange: ClosedRange<CGFloat> = 300...640
+
+struct ToolPanel: View {
+    @Environment(AppModel.self) var model
+    @AppStorage("panelWidth") private var panelWidth: Double = 380
+
+    var body: some View {
+        ZStack {
+            if model.selection.isEmpty {
+                ContentUnavailableView("未选择照片", systemImage: "slider.horizontal.3",
+                                       description: Text("在左侧选中照片后可以调整参数"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+            ScrollView {
+                content(model.tab)
+                    .padding(16)
+                    .frame(width: panelWidth)
+            }
+            .scrollIndicators(.never)
+            .id(model.tab)
+            .transition(.asymmetric(
+                insertion: .move(edge: model.tabForward ? .bottom : .top).combined(with: .opacity),
+                removal: .move(edge: model.tabForward ? .top : .bottom).combined(with: .opacity)))
+            }
+        }
+        .frame(width: panelWidth)
+        .frame(maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .disabled(model.selection.isEmpty)
+        .overlay(alignment: .leading) { resizeHandle }
+        .padding(.vertical, 12)
+    }
+
+    /// Strip on the left edge; dragging left widens the panel.
+    var resizeHandle: some View {
+        Resizer(axis: .horizontal, value: $panelWidth,
+                range: Double(panelWidthRange.lowerBound)...Double(panelWidthRange.upperBound),
+                sign: -1, reset: 380)
+            .offset(x: -5)
+    }
+
+    @ViewBuilder
+    func content(_ t: ToolTab) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch t {
+            case .exposure:
+                SectionHeader(title: "曝光", icon: "sun.max", dropper: .exposure) { model.resetGroup([\.exposure, \.contrast, \.boost, \.highlights, \.shadows, \.whites, \.blacks]) }
+                SliderRow("曝光", \.exposure, -5...5, unit: " EV", fmt: "%+.2f")
+                SliderRow("对比度", \.contrast, -1...1)
+                SliderRow("基础曲线", \.boost, 0...1, fmt: "%.2f", centered: false)
+                SliderRow("高光", \.highlights, -1...1)
+                SliderRow("阴影", \.shadows, -1...1)
+                SliderRow("白色", \.whites, -1...1)
+                SliderRow("黑色", \.blacks, -1...1)
+                Divider().padding(.vertical, 8)
+                CurvesEditor()
+                Divider().padding(.vertical, 8)
+                LevelsEditor()
+            case .color:
+                SectionHeader(title: "白平衡", icon: "thermometer.medium", dropper: .whiteBalance) { model.resetGroup([\.temperature, \.tint]) }
+                SliderRow("色温", \.temperature, 2000...12000, unit: " K", fmt: "%.0f",
+                          gradient: [Color(red: 0.3, green: 0.5, blue: 1), .white, Color(red: 1, green: 0.7, blue: 0.2)])
+                SliderRow("色调", \.tint, -150...150, fmt: "%+.0f",
+                          gradient: [.green, .white, Color(red: 1, green: 0, blue: 1)])
+                SectionHeader(title: "色彩", icon: "paintpalette") { model.resetGroup([\.saturation, \.vibrance]) }.padding(.top, 10)
+                SliderRow("饱和度", \.saturation, -1...1)
+                SliderRow("自然饱和度", \.vibrance, -1...1)
+                Divider().padding(.vertical, 8)
+                SelectiveColorEditor()
+            case .detail:
+                SectionHeader(title: "锐化", icon: "triangle") { model.resetGroup([\.sharpness, \.detail]) }
+                SliderRow("锐度", \.sharpness, 0...1, fmt: "%.2f", centered: false)
+                SliderRow("细节", \.detail, 0...1, fmt: "%.2f", centered: false)
+                SectionHeader(title: "降噪", icon: "circle.grid.3x3") { model.resetGroup([\.luminanceNR, \.colorNR, \.moire]) }.padding(.top, 10)
+                SliderRow("亮度降噪", \.luminanceNR, 0...1, fmt: "%.2f", centered: false)
+                SliderRow("色彩降噪", \.colorNR, 0...1, fmt: "%.2f", centered: false)
+                SliderRow("摩尔纹", \.moire, 0...1, fmt: "%.2f", centered: false)
+                SectionHeader(title: "颗粒", icon: "aqi.medium") { model.resetGroup([\.grainAmount, \.grainSize, \.grainRoughness]) }.padding(.top, 10)
+                SliderRow("数量", \.grainAmount, 0...1, fmt: "%.2f", centered: false)
+                SliderRow("大小", \.grainSize, 0...1, fmt: "%.2f", centered: false)
+                SliderRow("粗糙度", \.grainRoughness, 0...1, fmt: "%.2f", centered: false)
+            case .transform:
+                TransformControls()
+            }
+        }
+    }
+}
+
+/// Value shown = first selected image. Dragging writes only this key to every
+/// selected image. The hover icon or a double-click resets each image to its own as-shot value.
+struct SliderRow: View {
+    @Environment(AppModel.self) var model
+    let label: String
+    let key: WritableKeyPath<Params, Double>
+    let range: ClosedRange<Double>
+    var unit: String
+    var fmt: String
+    var centered: Bool
+    var gradient: [Color]?
+
+    init(_ label: String, _ key: WritableKeyPath<Params, Double>, _ range: ClosedRange<Double>,
+         unit: String = "", fmt: String = "%+.2f", centered: Bool = true, gradient: [Color]? = nil) {
+        self.label = label; self.key = key; self.range = range
+        self.unit = unit; self.fmt = fmt; self.centered = centered; self.gradient = gradient
+    }
+
+    var body: some View {
+        BarSlider(label: label,
+                  value: Binding(get: { model.primarySelection?.params[keyPath: key] ?? range.lowerBound },
+                                 set: { model.set(key, $0) }),
+                  range: range, gradient: gradient, centered: centered, fmt: fmt, unit: unit,
+                  onReset: { model.reset(key) })
+    }
+}
+
+struct TransformControls: View {
+    @Environment(AppModel.self) var model
+    @Environment(ViewerState.self) var viewer
+    @State private var detecting = false
+    @State private var note = ""
+
+    var aspect: String { model.primarySelection?.params.aspect ?? "free" }
+
+    var body: some View {
+        let lens = Binding<Bool>(
+            get: { model.primarySelection?.params.lensCorrection ?? true },
+            set: { v in model.mutate { $0.lensCorrection = v } })
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: "裁切", icon: "crop") {
+                model.mutate { $0.crop = CGRect(x: 0, y: 0, width: 1, height: 1); $0.aspect = "free" }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(CropAspect.all, id: \.id) { a in
+                    Button { model.applyAspect(a.id, imageSize: viewer.imageSize) } label: {
+                        Text(a.label).font(.callout).frame(maxWidth: .infinity, minHeight: 26)
+                            .background(aspect == a.id ? Color.accentColor.opacity(0.45) : .white.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack {
+                Button { model.flipAspect(imageSize: viewer.imageSize) } label: {
+                    Label("横竖互换", systemImage: "rectangle.portrait.rotate")
+                }
+                .disabled(aspect == "free" || aspect == "1:1")
+                Spacer()
+                Text("拖动边框调整，在框外拖动重新框选").font(.caption).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.glass)
+
+            SectionHeader(title: "旋转与拉直", icon: "rotate.right") {
+                model.mutate { $0.quarterTurns = 0; $0.flipH = false; $0.straighten = 0 }
+            }
+            .padding(.top, 10)
+            HStack(spacing: 8) {
+                Button { model.mutate { $0.quarterTurns -= 1; $0.crop = CGRect(x: 0, y: 0, width: 1, height: 1) } } label: {
+                    Image(systemName: "rotate.left")
+                }
+                .help("向左旋转 90°")
+                Button { model.mutate { $0.quarterTurns += 1; $0.crop = CGRect(x: 0, y: 0, width: 1, height: 1) } } label: {
+                    Image(systemName: "rotate.right")
+                }
+                .help("向右旋转 90°")
+                Button { model.mutate { $0.flipH.toggle() } } label: {
+                    Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                }
+                .help("水平翻转")
+                Spacer()
+                Button { Task { await autoLevel() } } label: {
+                    if detecting { ProgressView().controlSize(.small) } else { Label("自动水平", systemImage: "level") }
+                }
+                .disabled(detecting)
+                .help("识别地平线并自动拉直")
+            }
+            .buttonStyle(.glass)
+            if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
+            SliderRow("拉直", \.straighten, -15...15, unit: "°", fmt: "%+.1f")
+
+            SectionHeader(title: "透视", icon: "perspective") {
+                model.mutate { $0.guides = [] }
+            }
+            .padding(.top, 10)
+            PerspectiveControls()
+            Toggle("镜头校正", isOn: lens).toggleStyle(.switch)
+
+            SectionHeader(title: "暗角", icon: "circle.dashed") { model.resetGroup([\.vignette]) }
+                .padding(.top, 10)
+            SliderRow("暗角", \.vignette, -1...1)
+        }
+    }
+
+    func autoLevel() async {
+        detecting = true
+        defer { detecting = false }
+        var found = 0
+        for item in model.selectedItems {
+            if let a = await Renderer.shared.detectHorizon(url: item.url, params: item.params) {
+                model.mutateItem(item) { $0.straighten = a }
+                found += 1
+            }
+        }
+        note = found == 0 ? "没有识别到明确的水平线" : (model.selection.count > 1 ? "已拉直 \(found)/\(model.selection.count) 张" : "")
+    }
+}
+
+struct CropAspect {
+    let id: String, label: String, ratio: Double?
+    static let all: [CropAspect] = [
+        .init(id: "free", label: "自由", ratio: nil), .init(id: "original", label: "原始", ratio: nil),
+        .init(id: "1:1", label: "1:1", ratio: 1), .init(id: "4:5", label: "4:5", ratio: 4.0 / 5),
+        .init(id: "3:2", label: "3:2", ratio: 3.0 / 2), .init(id: "4:3", label: "4:3", ratio: 4.0 / 3),
+        .init(id: "16:9", label: "16:9", ratio: 16.0 / 9), .init(id: "2.39:1", label: "2.39:1", ratio: 2.39),
+    ]
+    static func ratio(_ id: String, imageSize: CGSize) -> Double? {
+        if id == "original" { return imageSize.width / max(1, imageSize.height) }
+        if id.hasSuffix("|v"), let r = ratio(String(id.dropLast(2)), imageSize: imageSize) { return 1 / r }
+        return all.first { $0.id == id }?.ratio
+    }
+}
+
+struct PerspectiveControls: View {
+    @Environment(AppModel.self) var model
+    var guides: [GuideLine] { model.primarySelection?.params.guides ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.transformTool == .perspective {
+                Text("在照片上沿应当竖直或水平的边缘（楼体、门框、地平线）拖出 2–4 条参考线，松开后照片立即矫正。拖动端点微调，双击删除。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if model.transformTool == .perspective {
+                    Button { withAnimation(.smooth) { model.transformTool = .crop } } label: {
+                        Label("完成", systemImage: "checkmark")
+                    }
+                    .buttonStyle(.glassProminent)
+                    .help("结束画参考线，回到裁切")
+                } else {
+                    Button { withAnimation(.smooth) { model.transformTool = .perspective } } label: {
+                        Label(guides.isEmpty ? "开始矫正" : "编辑参考线", systemImage: "perspective")
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(model.selection.count != 1)
+                }
+                Spacer()
+            }
+            HStack {
+                let v = guides.filter(\.vertical).count
+                Label("竖线 \(v)", systemImage: "line.diagonal").rotationEffect(.zero)
+                Label("横线 \(guides.count - v)", systemImage: "minus")
+                Spacer()
+                Text("\(guides.count)/4").foregroundStyle(.tertiary)
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            if !guides.isEmpty {
+                HStack {
+                    Button("撤掉最后一条") { model.mutate { if !$0.guides.isEmpty { $0.guides.removeLast() } } }
+                    Spacer()
+                    Button("清除") { model.mutate { $0.guides = [] } }
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+}
