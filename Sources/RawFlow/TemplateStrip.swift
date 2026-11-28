@@ -62,6 +62,8 @@ private struct LookRow: View {
             if adjustable {
                 Text("\(Int((amount * 100).rounded()))%")
                     .font(.callout).monospacedDigit().foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             } else if current {
                 Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
             }
