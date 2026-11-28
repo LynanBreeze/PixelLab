@@ -86,7 +86,13 @@ struct LibraryPanel: View {
                 .frame(height: 10)
                 TemplateStrip()
                     .frame(height: templatesHeight)
-                Text(L("⌘ 点选 · ⇧ 连选 · ⌘A 全选")).font(.caption).foregroundStyle(.tertiary).padding(.bottom, 8)
+                Text(libraryHint)
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .frame(height: 16)
+                    .padding(.bottom, 8)
+                    .animation(.easeOut(duration: 0.15), value: libraryHint)
             }
         }
         .frame(width: width)
@@ -96,6 +102,11 @@ struct LibraryPanel: View {
         }
     }
 
+    var libraryHint: String {
+        if let hint = model.templateHoverHint { return hint }
+        if model.selection.count > 1 { return L("⌘ 点选 · ⇧ 连选 · ⌘A 全选") }
+        return ""
+    }
 }
 
 private struct GridCell: View {

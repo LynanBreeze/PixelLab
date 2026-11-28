@@ -148,7 +148,6 @@ struct ChatBar: View {
 
     var placeholder: String {
         if !model.apiBound { return L("请绑定 API，点击这里设置") }
-        if let hint = model.templateHoverHint { return hint }
         if focused, input.isEmpty, let s = suggestion { return s }
         return ""
     }
