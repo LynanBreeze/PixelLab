@@ -89,6 +89,18 @@ final class AppModel {
     var chatExpanded = false
     /// Temporary hint supplied by controls under the pointer.
     var templateHoverHint: String?
+    private var templateHoverID: String?
+
+    func setTemplateHover(_ id: String, hint: String) {
+        templateHoverID = id
+        templateHoverHint = hint
+    }
+
+    func clearTemplateHover(_ id: String) {
+        guard templateHoverID == id else { return }
+        templateHoverID = nil
+        templateHoverHint = nil
+    }
     var chat: [ChatMessage] = []
     var agentBusy = false
 

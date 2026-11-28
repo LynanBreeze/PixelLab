@@ -92,7 +92,6 @@ struct LibraryPanel: View {
                     .lineLimit(1)
                     .frame(height: 16)
                     .padding(.bottom, 8)
-                    .animation(.easeOut(duration: 0.15), value: libraryHint)
             }
         }
         .frame(width: width)
@@ -104,8 +103,7 @@ struct LibraryPanel: View {
 
     var libraryHint: String {
         if let hint = model.templateHoverHint { return hint }
-        if model.selection.count > 1 { return L("⌘ 点选 · ⇧ 连选 · ⌘A 全选") }
-        return ""
+        return L("⌘ 点选 · ⇧ 连选 · ⌘A 全选")
     }
 }
 

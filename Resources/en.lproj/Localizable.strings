@@ -106,6 +106,8 @@
 "清除筛选" = "Clear Filter";
 "缩略图大小" = "Thumbnail size";
 "⌘ 点选 · ⇧ 连选 · ⌘A 全选" = "⌘ click · ⇧ range · ⌘A all";
+"左右拖动调整强度，双击恢复 100%" = "Drag left or right to adjust strength; double-click to reset to 100%";
+"点击应用此模板" = "Click to apply this template";
 "粘贴设置到 %d 张照片" = "Paste Settings to %d Photos";
 "将「%@」的设置同步到其他 %d 张" = "Sync “%@” Settings to %d Others";
 "同步（含裁切、旋转与透视）" = "Sync (incl. Crop, Rotation & Perspective)";
