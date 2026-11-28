@@ -5,7 +5,9 @@ cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer
 swift build -c release
 
-OUT=dist
+# PUBLIC=1 Tools/package.sh builds a copy without the bundled API, for public release.
+OUT=${PUBLIC:+dist-public}
+OUT=${OUT:-dist}
 APP=$OUT/PixelLab.app
 rm -rf $OUT && mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp .build/out/Products/Release/RawFlow $APP/Contents/MacOS/PixelLab
@@ -15,7 +17,7 @@ xcrun actool Icon/RawFlow.icon --compile $ICON --platform macosx --minimum-deplo
     --app-icon RawFlow --output-partial-info-plist $ICON/partial.plist >/dev/null
 cp $ICON/{Assets.car,RawFlow.icns} $APP/Contents/Resources/
 cp Resources/agent-skill.md $APP/Contents/Resources/
-[ -f Resources/agent.sealed ] && cp Resources/agent.sealed $APP/Contents/Resources/
+[ -z "$PUBLIC" ] && [ -f Resources/agent.sealed ] && cp Resources/agent.sealed $APP/Contents/Resources/
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 1" $APP/Contents/Info.plist 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSHumanReadableCopyright string 'PixelLab'" $APP/Contents/Info.plist 2>/dev/null || true
 strip -x $APP/Contents/MacOS/PixelLab

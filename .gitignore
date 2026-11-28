@@ -9,3 +9,4 @@ Resources/agent.sealed
 *.png
 !Icon/**/*.png
 shot.*
+dist-public/
