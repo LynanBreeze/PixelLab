@@ -60,6 +60,7 @@ enum AgentRunner {
             var t = i.name
             if i.rating > 0 { t += " ★\(i.rating)" }
             if i.flag != .none { t += i.flag == .pick ? " pick" : " reject" }
+            if i.label != .none { t += " label=\(i.label.key)" }
             return t
         }.joined(separator: ", ") + "\n"
         let sel = model.selectedItems
@@ -76,7 +77,7 @@ enum AgentRunner {
             s += " — " + [info.camera, info.lens, info.focal, info.aperture, info.shutter, info.iso, info.bias]
                 .filter { !$0.isEmpty }.joined(separator: " ")
         }
-        s += "\nstars=\(i.rating) flag=\(["none", "pick", "reject"][i.flag.rawValue])"
+        s += "\nstars=\(i.rating) flag=\(["none", "pick", "reject"][i.flag.rawValue]) label=\(i.label == .none ? "none" : i.label.key)"
         if let h = i.histogram {
             let n = max(1e-6, h.l.reduce(0, +))
             let mean = zip(h.l.indices, h.l).reduce(0.0) { $0 + Double($1.0) / Double(h.l.count - 1) * Double($1.1) } / Double(n)
@@ -253,12 +254,18 @@ enum AgentRunner {
                 if let v = num(a["stars"]) {
                     for i in targets(a, model) {
                         i.rating = min(5, max(0, Int(v.rounded())))
-                        RatingStore.write(i.url, rating: i.rating, flag: i.flag)
+                        RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
                     }
                 }
             case "flag":
                 let fl: Flag = ["pick": .pick, "reject": .reject][a["flag"] as? String ?? ""] ?? .none
                 model.setFlag(fl, for: targets(a, model))
+            case "label":
+                let l = ColorLabel.allCases.first { $0.key == (a["label"] as? String ?? "").lowercased() } ?? .none
+                for i in targets(a, model) {
+                    i.label = l
+                    RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
+                }
             case "select":
                 let pick: [ImageItem]
                 if let filter = a["filter"] as? String {
@@ -296,6 +303,10 @@ enum AgentRunner {
     static func matches(_ i: ImageItem, _ filter: String) -> Bool {
         let f = filter.replacingOccurrences(of: " ", with: "").lowercased()
         if f == "all" { return true }
+        if f.hasPrefix("label=") {
+            let k = String(f.dropFirst(6))
+            return (k == "none" ? ColorLabel.none : ColorLabel.allCases.first { $0.key == k }) == i.label
+        }
         if f.hasPrefix("flag=") { return ["pick": Flag.pick, "reject": .reject, "none": .none][String(f.dropFirst(5))] == i.flag }
         for (opr, test) in [(">=", { (a: Int, b: Int) in a >= b }), ("<=", { $0 <= $1 }), ("=", { $0 == $1 }),
                             (">", { $0 > $1 }), ("<", { $0 < $1 })] as [(String, (Int, Int) -> Bool)] {

@@ -108,3 +108,18 @@ struct ExportOptions: Sendable {
     var colorSpace: ExportColorSpace = .sRGB
     var keepMetadata = true
 }
+
+/// Library filter: minimum stars plus any-of flags and colour labels.
+/// An empty set means "don't filter on this".
+struct LibraryFilter: Equatable {
+    var minStars = 0
+    var flags: Set<Int> = []    // Flag.rawValue
+    var labels: Set<Int> = []   // ColorLabel.rawValue
+    var isActive: Bool { minStars > 0 || !flags.isEmpty || !labels.isEmpty }
+
+    @MainActor func matches(_ i: ImageItem) -> Bool {
+        i.rating >= minStars
+            && (flags.isEmpty || flags.contains(i.flag.rawValue))
+            && (labels.isEmpty || labels.contains(i.label.rawValue))
+    }
+}

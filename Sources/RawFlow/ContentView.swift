@@ -35,7 +35,7 @@ struct ContentView: View {
         .environment(viewer)
         .ignoresSafeArea(edges: .top)
         .background {
-            Button("") { model.selection = Set(model.images.map(\.id)) }
+            Button("") { model.selection = Set(model.visibleImages.map(\.id)) }
                 .keyboardShortcut("a", modifiers: .command).hidden()
         }
     }

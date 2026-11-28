@@ -95,7 +95,7 @@ struct ChatBar: View {
             }
         }
         .task(id: suggestKey) { await fetchSuggestion() }
-        // The text field's editor eats Tab and Backspace before SwiftUI sees
+        // The text field's editor eats Tab before SwiftUI sees
         // them, so they're caught at the app level while the field is focused.
         .onAppear {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
@@ -133,21 +133,14 @@ struct ChatBar: View {
     }
 
     var suggestion: String? {
-        guard model.selection.count == 1, let i = model.primarySelection, !i.suggestionDismissed,
-              let s = i.suggestion, !s.isEmpty else { return nil }
+        guard model.selection.count == 1, let s = model.primarySelection?.suggestion, !s.isEmpty else { return nil }
         return s
     }
 
-    /// Tab fills in the suggestion; Backspace or forward delete dismisses it.
-    /// Only while the field is focused and empty, otherwise keys pass through.
+    /// Tab fills in the suggestion while the field is focused and empty.
     func handleKey(_ code: UInt16, plain: Bool) -> Bool {
-        guard focused, input.isEmpty, plain, let s = suggestion,
-              let item = model.primarySelection else { return false }
-        switch code {
-        case 48: input = s                              // Tab
-        case 51, 117: item.suggestionDismissed = true   // Backspace, forward delete
-        default: return false
-        }
+        guard code == 48, focused, input.isEmpty, plain, let s = suggestion else { return false }
+        input = s
         return true
     }
 

@@ -68,13 +68,10 @@ final class ImageItem: Identifiable {
     /// 0…5 stars and pick/reject flag, mirrored to an XMP sidecar next to the RAW.
     var rating = 0
     var flag: Flag = .none
+    var label: ColorLabel = .none
     var info: PhotoInfo?
     /// One-line grading direction the AI suggested from the preview.
-    var suggestion: String? {
-        didSet { suggestionDismissed = false }
-    }
-    /// The user deleted the suggestion from the field; hidden until a new one arrives.
-    var suggestionDismissed = false
+    var suggestion: String?
 
     init(url: URL) { self.url = url }
 }

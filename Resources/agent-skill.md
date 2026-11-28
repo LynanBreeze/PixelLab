@@ -92,12 +92,12 @@ Resets go back to each photo's own as-shot values.
 `{"op":"copy","from":"DSC09628","to":"*","transform":false}` — copies everything; crop/rotation/perspective only if `transform` is true.
 
 ### 10. `rating` / `flag`
-`{"op":"rating","image":"DSC09628","stars":4}` (0…5) · `{"op":"flag","image":["DSC1","DSC2"],"flag":"pick"}` (`pick` | `reject` | `none`).
+`{"op":"rating","image":"DSC09628","stars":4}` (0…5) · `{"op":"flag","image":["DSC1","DSC2"],"flag":"pick"}` (`pick` | `reject` | `none`) · `{"op":"label","image":"*","label":"red"}` colour label (`red` | `yellow` | `green` | `blue` | `purple` | `none`).
 Written to XMP sidecars, readable by Lightroom/Bridge. You can rate photos from what you know about them (exposure, settings),
 but you cannot see pixels — say so if asked to judge content.
 
 ### 11. `select` — change the selection
-`{"op":"select","images":["DSC1","DSC2"]}` or `{"op":"select","filter":"stars>=3"}` / `"flag=pick"` / `"flag=reject"` / `"all"`.
+`{"op":"select","images":["DSC1","DSC2"]}` or `{"op":"select","filter":"stars>=3"}` / `"flag=pick"` / `"flag=reject"` / `"label=red"` / `"all"`.
 Later actions with `"image":"*"` in the same reply act on the **new** selection.
 
 ### 12. UI

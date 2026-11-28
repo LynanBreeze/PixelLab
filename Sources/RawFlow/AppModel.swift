@@ -81,6 +81,17 @@ final class AppModel {
     var exportProgress = 0.0
     var exportStatus = ""
 
+    /// Photos the filter hides drop out of the selection, so edits never hit unseen images.
+    var filter = LibraryFilter() {
+        didSet {
+            let visible = Set(visibleImages.map(\.id))
+            selection = selection.intersection(visible)
+            if selection.isEmpty, let first = visibleImages.first { selection = [first.id] }
+        }
+    }
+    /// The library after the filter; what the grid, ⌘A and ⇧-ranges use.
+    var visibleImages: [ImageItem] { filter.isActive ? images.filter(filter.matches) : images }
+
     var selectedItems: [ImageItem] { images.filter { selection.contains($0.id) } }
     var primarySelection: ImageItem? { images.first { selection.contains($0.id) } }
 
@@ -128,9 +139,9 @@ final class AppModel {
         }
         Task.detached(priority: .utility) {
             for item in added {
-                let (r, fl) = RatingStore.read(item.url)
+                let m = RatingStore.read(item.url)
                 let info = PhotoInfo.read(item.url)
-                await MainActor.run { item.rating = r; item.flag = fl; item.info = info }
+                await MainActor.run { item.rating = m.rating; item.flag = m.flag; item.label = m.label; item.info = info }
             }
         }
         if selection.isEmpty, let first = images.first { selection = [first.id] }
@@ -143,9 +154,10 @@ final class AppModel {
     /// the anchor (⌘⇧ adds that range to the current selection).
     func select(_ item: ImageItem, modifiers: NSEvent.ModifierFlags) {
         let cmd = modifiers.contains(.command), shift = modifiers.contains(.shift)
-        if shift, let a = anchor, let i = images.firstIndex(where: { $0.id == a }),
-           let j = images.firstIndex(where: { $0.id == item.id }) {
-            let range = Set(images[min(i, j)...max(i, j)].map(\.id))
+        let list = visibleImages
+        if shift, let a = anchor, let i = list.firstIndex(where: { $0.id == a }),
+           let j = list.firstIndex(where: { $0.id == item.id }) {
+            let range = Set(list[min(i, j)...max(i, j)].map(\.id))
             selection = cmd ? selection.union(range) : range
             return
         }
@@ -211,26 +223,42 @@ final class AppModel {
     func setRating(_ r: Int, for items: [ImageItem]? = nil) {
         for i in items ?? selectedItems {
             i.rating = i.rating == r && (items ?? selectedItems).count == 1 ? 0 : r
-            RatingStore.write(i.url, rating: i.rating, flag: i.flag)
+            RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
         }
     }
 
     func setFlag(_ f: Flag, for items: [ImageItem]? = nil) {
         for i in items ?? selectedItems {
             i.flag = f
-            RatingStore.write(i.url, rating: i.rating, flag: i.flag)
+            RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
         }
     }
 
-    /// Lightroom keys: 0–5 stars, P pick, X reject, U unflag. Ignored while typing.
+    /// Same label again on a single photo clears it, like the stars.
+    func setLabel(_ l: ColorLabel, for items: [ImageItem]? = nil) {
+        let list = items ?? selectedItems
+        for i in list {
+            i.label = i.label == l && list.count == 1 ? .none : l
+            RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
+        }
+    }
+
+    /// Lightroom keys: 0–5 stars, 6–9 colour labels, P pick, X / Delete / ⌘⌫ reject,
+    /// U unflag. Ignored while typing.
     private var keyMonitor: Any?
     func installKeys() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control),
-                  !(NSApp.keyWindow?.firstResponder is NSText), !self.selection.isEmpty,
+            guard let self, !(NSApp.keyWindow?.firstResponder is NSText), !self.selection.isEmpty else { return e }
+            let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+            // Backspace (51) or forward delete (117), alone or with ⌘.
+            if (e.keyCode == 51 || e.keyCode == 117), mods.isEmpty || mods == .command {
+                self.setFlag(.reject); return nil
+            }
+            guard !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control),
                   let c = e.charactersIgnoringModifiers?.lowercased() else { return e }
             if let n = Int(c), (0...5).contains(n) { self.setRating(n); return nil }
+            if let n = Int(c), let l = ColorLabel.forDigit(n) { self.setLabel(l); return nil }
             switch c {
             case "p": self.setFlag(.pick)
             case "x": self.setFlag(.reject)

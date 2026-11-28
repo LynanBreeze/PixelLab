@@ -1,10 +1,28 @@
 import Foundation
 import ImageIO
+import SwiftUI
 
 enum Flag: Int, Sendable {
     case none, pick, reject
     var icon: String { ["flag.slash", "flag.fill", "xmark.circle.fill"][rawValue] }
     var label: String { ["无旗标", "留用", "排除"][rawValue] }
+}
+
+/// Colour labels, keys 6–9 like Lightroom. Stored in xmp:Label with the
+/// English names Lightroom and Bridge use.
+enum ColorLabel: Int, CaseIterable, Identifiable, Sendable {
+    case none, red, yellow, green, blue, purple
+    var id: Int { rawValue }
+    var xmp: String { ["", "Red", "Yellow", "Green", "Blue", "Purple"][rawValue] }
+    var label: String { ["无色标", "红色", "黄色", "绿色", "蓝色", "紫色"][rawValue] }
+    var key: String { ["", "red", "yellow", "green", "blue", "purple"][rawValue] }
+    var color: Color { [.clear, .red, .yellow, .green, .blue, .purple][rawValue] }
+    /// Keys 6, 7, 8, 9.
+    static func forDigit(_ n: Int) -> ColorLabel? { (6...9).contains(n) ? ColorLabel(rawValue: n - 5) : nil }
+    static func fromXMP(_ s: String?) -> ColorLabel {
+        guard let s = s?.lowercased() else { return .none }
+        return allCases.first { $0.key == s || $0.label == s } ?? .none
+    }
 }
 
 /// Stars and flags live in an XMP sidecar (`DSC0001.xmp`) beside the RAW, the
@@ -16,7 +34,9 @@ enum RatingStore {
 
     static func sidecar(_ raw: URL) -> URL { raw.deletingPathExtension().appendingPathExtension("xmp") }
 
-    static func read(_ raw: URL) -> (Int, Flag) {
+    struct Marks: Sendable { var rating = 0; var flag = Flag.none; var label = ColorLabel.none }
+
+    static func read(_ raw: URL) -> Marks {
         let side = sidecar(raw)
         if let d = try? Data(contentsOf: side), let m = CGImageMetadataCreateFromXMPData(d as CFData) {
             return parse(m)
@@ -25,10 +45,16 @@ enum RatingStore {
            let m = CGImageSourceCopyMetadataAtIndex(src, 0, nil) {
             return parse(m)
         }
-        return (0, .none)
+        return Marks()
     }
 
-    private static func parse(_ m: CGImageMetadata) -> (Int, Flag) {
+    private static func parse(_ m: CGImageMetadata) -> Marks {
+        let (r, f) = parseRating(m)
+        let l = ColorLabel.fromXMP(CGImageMetadataCopyStringValueWithPath(m, nil, "xmp:Label" as CFString) as String?)
+        return Marks(rating: r, flag: f, label: l)
+    }
+
+    private static func parseRating(_ m: CGImageMetadata) -> (Int, Flag) {
         let r = (CGImageMetadataCopyStringValueWithPath(m, nil, "xmp:Rating" as CFString) as String?).flatMap(Int.init) ?? 0
         let f = (CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Flag" as CFString) as String?).flatMap(Int.init)
         let stars = (CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Stars" as CFString) as String?).flatMap(Int.init)
@@ -36,9 +62,14 @@ enum RatingStore {
         return r < 0 ? (0, .reject) : (min(5, r), .none)
     }
 
-    static func write(_ raw: URL, rating: Int, flag: Flag) {
+    static func write(_ raw: URL, rating: Int, flag: Flag, label: ColorLabel) {
         let r = flag == .reject ? -1 : rating
         update(raw) { m in
+            if label == .none {
+                CGImageMetadataRemoveTagWithPath(m, nil, "xmp:Label" as CFString)
+            } else {
+                CGImageMetadataSetValueWithPath(m, nil, "xmp:Label" as CFString, label.xmp as CFString)
+            }
             CGImageMetadataSetValueWithPath(m, nil, "xmp:Rating" as CFString, "\(r)" as CFString)
             CGImageMetadataSetValueWithPath(m, nil, "pixellab:Stars" as CFString, "\(rating)" as CFString)
             CGImageMetadataSetValueWithPath(m, nil, "pixellab:Flag" as CFString, "\(flag.rawValue)" as CFString)

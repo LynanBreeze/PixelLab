@@ -195,6 +195,16 @@ struct InfoCard: View {
             Button { model.setFlag(item.flag == .reject ? .none : .reject, for: [item]) } label: {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(item.flag == .reject ? .red : .secondary.opacity(0.6))
             }
+            ForEach(ColorLabel.allCases.dropFirst()) { l in
+                Button { model.setLabel(l, for: [item]) } label: {
+                    Circle().fill(l.color.opacity(item.label == l ? 1 : 0.3))
+                        .frame(width: 8, height: 8)
+                        .overlay { if item.label == l { Circle().stroke(.white, lineWidth: 1.2) } }
+                        .frame(width: 12, height: 14).contentShape(Rectangle())
+                }
+                .help(l.label)
+            }
+            .padding(.leading, 1)
         }
         .buttonStyle(.plain)
         .font(.system(size: 11))
