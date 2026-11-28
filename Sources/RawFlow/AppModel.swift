@@ -87,6 +87,8 @@ final class AppModel {
     /// Set by the agent; SideRail opens the export window and clears it.
     var exportRequested = false
     var chatExpanded = false
+    /// Temporary hint supplied by controls under the pointer.
+    var templateHoverHint: String?
     var chat: [ChatMessage] = []
     var agentBusy = false
 

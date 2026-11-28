@@ -99,5 +99,14 @@ private struct LookRow: View {
             isEnabled: adjustable
         )
         .help(adjustable ? L("左右拖动调整强度，双击恢复 100%") : name)
+        .onHover { hovering in
+            if hovering {
+                model.templateHoverHint = adjustable
+                    ? L("左右拖动调整强度，双击恢复 100%")
+                    : L("点击应用此模板")
+            } else if model.templateHoverHint != nil {
+                model.templateHoverHint = nil
+            }
+        }
     }
 }

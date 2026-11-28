@@ -148,9 +148,9 @@ struct ChatBar: View {
 
     var placeholder: String {
         if !model.apiBound { return L("请绑定 API，点击这里设置") }
+        if let hint = model.templateHoverHint { return hint }
         if focused, input.isEmpty, let s = suggestion { return s }
-        if model.selection.count > 1 { return L("描述想要的效果，会作用于选中的 %d 张…", model.selection.count) }
-        return L("描述想要的效果")
+        return ""
     }
 
     /// Changes when a new photo is shown, its preview first arrives, the API is
