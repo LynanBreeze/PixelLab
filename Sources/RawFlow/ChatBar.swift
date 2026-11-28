@@ -6,6 +6,7 @@ struct ChatBar: View {
     @Environment(AppModel.self) var model
     @State private var input = ""
     @FocusState private var focused: Bool
+    @State private var keyMonitor: Any?
     @AppStorage("chatHeight") private var chatHeight: Double = 320
     @AppStorage("chatWidth") private var chatWidth: Double = 560
 
@@ -58,18 +59,7 @@ struct ChatBar: View {
                     .lineLimit(1...4)
                     .focused($focused)
                     .onSubmit(submit)
-                    // Tab takes the suggested direction into the field.
-                    .onKeyPress(.tab) {
-                        guard input.isEmpty, let s = suggestion else { return .ignored }
-                        input = s
-                        return .handled
-                    }
-                    // Delete on an empty field dismisses the suggestion.
-                    .onKeyPress(keys: [.delete, .deleteForward]) { _ in
-                        guard input.isEmpty, suggestion != nil, let i = model.primarySelection else { return .ignored }
-                        i.suggestionDismissed = true
-                        return .handled
-                    }
+
                     .disabled(!model.apiBound)
                     .overlay(alignment: .leading) {
                         if input.isEmpty {
@@ -105,6 +95,14 @@ struct ChatBar: View {
             }
         }
         .task(id: suggestKey) { await fetchSuggestion() }
+        // The text field's editor eats Tab and Backspace before SwiftUI sees
+        // them, so they're caught at the app level while the field is focused.
+        .onAppear {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+                MainActor.assumeIsolated { handleKey(e) }
+            }
+        }
+        .onDisappear { if let m = keyMonitor { NSEvent.removeMonitor(m) }; keyMonitor = nil }
         .animation(.smooth(duration: 0.2), value: showsTabHint)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: chatWidth)
@@ -135,6 +133,20 @@ struct ChatBar: View {
         guard model.selection.count == 1, let i = model.primarySelection, !i.suggestionDismissed,
               let s = i.suggestion, !s.isEmpty else { return nil }
         return s
+    }
+
+    /// Tab fills in the suggestion; Backspace or forward delete dismisses it.
+    /// Only while the field is focused and empty, otherwise keys pass through.
+    func handleKey(_ e: NSEvent) -> NSEvent? {
+        let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard focused, input.isEmpty, mods.isEmpty, let s = suggestion,
+              let item = model.primarySelection else { return e }
+        switch e.keyCode {
+        case 48: input = s                          // Tab
+        case 51, 117: item.suggestionDismissed = true   // Backspace, forward delete
+        default: return e
+        }
+        return nil
     }
 
     var showsTabHint: Bool { model.apiBound && focused && input.isEmpty && suggestion != nil }
