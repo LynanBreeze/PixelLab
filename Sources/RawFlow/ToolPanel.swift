@@ -48,7 +48,23 @@ struct ToolPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             switch t {
             case .exposure:
-                SectionHeader(title: L("曝光"), icon: "sun.max", dropper: .exposure) { model.resetGroup([\.exposure, \.contrast, \.boost, \.highlights, \.shadows, \.whites, \.blacks]) }
+                SectionHeader(title: L("曝光"), icon: "sun.max", dropper: .exposure) {
+                    model.resetGroup { p, d in
+                        p.hdr = d.hdr
+                        p.hdrHeadroom = d.hdrHeadroom
+                        p.exposure = d.exposure; p.contrast = d.contrast; p.boost = d.boost
+                        p.highlights = d.highlights; p.shadows = d.shadows
+                        p.whites = d.whites; p.blacks = d.blacks
+                    }
+                }
+                Toggle(L("HDR"), isOn: Binding(
+                    get: { model.primarySelection?.params.hdr ?? false },
+                    set: { value in model.mutate { $0.hdr = value } }
+                ))
+                .toggleStyle(.switch)
+                if model.primarySelection?.params.hdr == true {
+                    SliderRow(L("高光余量"), \.hdrHeadroom, 0...2, fmt: "%.2f", centered: false)
+                }
                 SliderRow(L("曝光"), \.exposure, -5...5, unit: " EV", fmt: "%+.2f")
                 SliderRow(L("对比度"), \.contrast, -1...1)
                 SliderRow(L("基础曲线"), \.boost, 0...1, fmt: "%.2f", centered: false)

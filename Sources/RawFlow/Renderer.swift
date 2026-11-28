@@ -59,10 +59,11 @@ actor Renderer {
 
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = []) -> Rendered? {
         guard let f = previewFilter(url), let img = build(f, params, skip: skip),
-              let cg = ctx.createCGImage(img, from: img.extent, format: .RGBA8,
-                                         colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+              let cg = ctx.createCGImage(img, from: img.extent,
+                                         format: params.hdr ? .RGBAh : .RGBA8,
+                                         colorSpace: CGColorSpace(name: params.hdr ? CGColorSpace.extendedLinearDisplayP3 : CGColorSpace.displayP3))
         else { return nil }
-        return Rendered(image: cg, histogram: histogram ? Self.histogram(cg) : nil)
+        return Rendered(image: cg, histogram: histogram && !params.hdr ? Self.histogram(cg) : nil)
     }
 
     /// Small previews of every look on this image: its own edits with the
@@ -114,8 +115,10 @@ actor Renderer {
             l.aspectRatio = 1
             if let r = l.outputImage { img = r.cropped(to: r.extent.integral) }
         }
-        let ciFormat: CIFormat = o.format == .tiff ? .RGBA16 : .RGBA8
-        guard let cs = CGColorSpace(name: o.colorSpace == .sRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3),
+        let ciFormat: CIFormat = params.hdr ? .RGBAh : (o.format == .tiff ? .RGBA16 : .RGBA8)
+        let outputSpace = params.hdr ? CGColorSpace.extendedLinearDisplayP3 :
+            (o.colorSpace == .sRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3)
+        guard let cs = CGColorSpace(name: outputSpace),
               let cg = ctx.createCGImage(img, from: img.extent, format: ciFormat, colorSpace: cs)
         else { return nil }
 
@@ -210,6 +213,7 @@ actor Renderer {
 
     func build(_ f: CIRAWFilter, _ p: Params, skip: RenderSkip = []) -> CIImage? {
         f.exposure = Float(p.exposure)
+        f.extendedDynamicRangeAmount = p.hdr ? Float(min(2, max(0, p.hdrHeadroom))) : 0
         f.neutralTemperature = Float(p.temperature)
         f.neutralTint = Float(p.tint)
         f.boostAmount = Float(p.boost)

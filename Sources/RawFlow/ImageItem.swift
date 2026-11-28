@@ -5,6 +5,9 @@ import Observation
 /// exposure in EV (0 = as shot), temperature in K, tint absolute.
 struct Params: Equatable, Sendable, Codable {
     // 曝光
+    /// Preserve highlight headroom when the display or export format supports HDR.
+    var hdr = false
+    var hdrHeadroom = 1.0
     var exposure = 0.0
     var contrast = 0.0
     var boost = 1.0
