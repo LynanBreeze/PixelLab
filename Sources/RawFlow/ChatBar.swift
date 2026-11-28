@@ -64,6 +64,12 @@ struct ChatBar: View {
                         input = s
                         return .handled
                     }
+                    // Delete on an empty field dismisses the suggestion.
+                    .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+                        guard input.isEmpty, suggestion != nil, let i = model.primarySelection else { return .ignored }
+                        i.suggestionDismissed = true
+                        return .handled
+                    }
                     .disabled(!model.apiBound)
                     .overlay(alignment: .leading) {
                         if input.isEmpty {
@@ -126,7 +132,8 @@ struct ChatBar: View {
     }
 
     var suggestion: String? {
-        guard model.selection.count == 1, let s = model.primarySelection?.suggestion, !s.isEmpty else { return nil }
+        guard model.selection.count == 1, let i = model.primarySelection, !i.suggestionDismissed,
+              let s = i.suggestion, !s.isEmpty else { return nil }
         return s
     }
 

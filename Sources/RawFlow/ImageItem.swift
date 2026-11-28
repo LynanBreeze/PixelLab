@@ -70,7 +70,11 @@ final class ImageItem: Identifiable {
     var flag: Flag = .none
     var info: PhotoInfo?
     /// One-line grading direction the AI suggested from the preview.
-    var suggestion: String?
+    var suggestion: String? {
+        didSet { suggestionDismissed = false }
+    }
+    /// The user deleted the suggestion from the field; hidden until a new one arrives.
+    var suggestionDismissed = false
 
     init(url: URL) { self.url = url }
 }
