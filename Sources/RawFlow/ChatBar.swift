@@ -52,7 +52,8 @@ struct ChatBar: View {
                     Chip(text: "Tab").help("按 Tab 填入建议")
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
-                TextField(placeholder, text: $input, axis: .vertical)
+                // Placeholder drawn by hand so the suggestion can float up into place.
+                TextField("", text: $input, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
                     .focused($focused)
@@ -64,6 +65,19 @@ struct ChatBar: View {
                         return .handled
                     }
                     .disabled(!model.apiBound)
+                    .overlay(alignment: .leading) {
+                        if input.isEmpty {
+                            Text(placeholder)
+                                .lineLimit(1)
+                                .foregroundStyle(.tertiary)
+                                .allowsHitTesting(false)
+                                .id(placeholder)
+                                .transition(showsTabHint
+                                    ? .asymmetric(insertion: .offset(y: 10).combined(with: .opacity), removal: .opacity)
+                                    : .opacity)
+                        }
+                    }
+                    .animation(.spring(duration: 0.45, bounce: 0.25), value: placeholder)
                     // Without an API, a click opens the binding popover instead.
                     .overlay {
                         if !model.apiBound {
