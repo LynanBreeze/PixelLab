@@ -26,7 +26,7 @@ struct TemplateStrip: View {
 }
 
 /// One template. The chosen one doubles as its strength slider: the accent fill
-/// shows the amount, drag anywhere on the row to change it, double-click for 100%.
+/// shows the amount, drag anywhere on the row to change it.
 private struct LookRow: View {
     @Environment(AppModel.self) var model
     let id: String
@@ -84,7 +84,6 @@ private struct LookRow: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { if adjustable { model.mutate { Look.setAmount(1, &$0) } } }
         .onTapGesture { if !current { model.mutate { Look.switchTo(id, &$0) } } }
         .gesture(
             DragGesture(minimumDistance: 3)
@@ -98,11 +97,11 @@ private struct LookRow: View {
                 .onEnded { _ in start = nil },
             isEnabled: adjustable
         )
-        .help(adjustable ? L("左右拖动调整强度，双击恢复 100%") : name)
+        .help(adjustable ? L("↔ 拖动调节") : name)
         .onHover { hovering in
             if hovering {
                 model.setTemplateHover("template-\(id)", hint: adjustable
-                    ? L("左右拖动调整强度，双击恢复 100%")
+                    ? L("↔ 拖动调节")
                     : L("点击应用此模板"))
             } else {
                 model.clearTemplateHover("template-\(id)")
