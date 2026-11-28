@@ -124,6 +124,11 @@ struct APISettingsView: View {
     @Environment(AppModel.self) var model
     @AppStorage("agent.base") private var base = ""
     @AppStorage("agent.model") private var modelName = ""
+    @AppStorage("agent.visionModel") private var visionName = ""
+    /// Last fetched list, one id per line.
+    @AppStorage("agent.models") private var modelList = ""
+    @State private var fetching = false
+    @State private var fetchStatus = ""
     @State private var key = SecretStore.get() ?? ""
     @State private var pass = ""
     @State private var status = ""
@@ -141,6 +146,10 @@ struct APISettingsView: View {
                 .pickerStyle(.segmented).labelsHidden()
             }
             if custom || !Vault.available { own } else { passphrase }
+            if model.apiBound {
+                Divider()
+                models
+            }
         }
         .padding(16)
         .frame(width: 320)
@@ -184,7 +193,6 @@ struct APISettingsView: View {
                 Text("API Key").font(.caption).foregroundStyle(.secondary)
                 SecureField("sk-…", text: $key).textFieldStyle(.roundedBorder)
             }
-            field("模型", $modelName, placeholder: "claude-opus-5-5")
             Text("Anthropic 兼容接口。Key 加密保存在本机 App 数据中。")
                 .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -196,6 +204,67 @@ struct APISettingsView: View {
                     model.refreshAPI()
                 }
                 .buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    var models: some View {
+        let s = Agent.loadSettings()
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("模型").font(.subheadline.weight(.semibold))
+                Spacer()
+                if fetching { ProgressView().controlSize(.small) }
+                Button(modelList.isEmpty ? "获取模型列表" : "刷新列表", action: fetchModels)
+                    .disabled(fetching)
+            }
+            modelField("推理模型", "对话调色，读懂要求并改参数", $modelName, current: s?.model)
+            modelField("识图模型", "看照片给出调色建议，需支持图片输入", $visionName, current: s?.visionModel)
+            Text(fetchStatus.isEmpty ? "留空使用默认。识图模型选快一点的，建议出得更快。" : fetchStatus)
+                .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: modelName) { model.refreshAPI() }
+        .onChange(of: visionName) {
+            model.refreshAPI()
+            model.images.forEach { $0.suggestion = nil }
+        }
+    }
+
+    func modelField(_ title: String, _ hint: String, _ v: Binding<String>, current: String?) -> some View {
+        let list = modelList.split(separator: "\n").map(String.init)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary).help(hint)
+            HStack(spacing: 6) {
+                TextField(current ?? "默认", text: v).textFieldStyle(.roundedBorder)
+                Menu {
+                    Button("默认") { v.wrappedValue = "" }
+                    if !list.isEmpty { Divider() }
+                    ForEach(list, id: \.self) { id in
+                        Button { v.wrappedValue = id } label: {
+                            if id == (v.wrappedValue.isEmpty ? current : v.wrappedValue) {
+                                Label(id, systemImage: "checkmark")
+                            } else { Text(id) }
+                        }
+                    }
+                } label: { Image(systemName: "chevron.up.chevron.down") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .disabled(list.isEmpty)
+                .help(list.isEmpty ? "先获取模型列表" : "从列表中选择")
+            }
+        }
+    }
+
+    func fetchModels() {
+        guard let s = Agent.loadSettings() else { fetchStatus = "请先绑定 API"; return }
+        fetching = true; fetchStatus = ""
+        Task {
+            defer { fetching = false }
+            do {
+                let ids = try await Agent.listModels(base: s.base, key: s.key)
+                modelList = ids.joined(separator: "\n")
+                fetchStatus = ids.isEmpty ? "接口没有返回模型" : "共 \(ids.count) 个模型"
+            } catch {
+                fetchStatus = error.localizedDescription + "。也可以直接手动填写模型名。"
             }
         }
     }

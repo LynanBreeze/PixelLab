@@ -7,22 +7,28 @@ enum Agent {
     struct Settings {
         let key: String
         let base: String   // e.g. https://api.anthropic.com
-        let model: String
+        var model: String
+        /// Model used to look at photos for suggestions; nil = not chosen.
+        var vision: String?
+        var visionModel: String { vision ?? Agent.defaultVision }
     }
 
     /// Order: the user's own key, then the bundled one once unlocked, then ~/.claude/settings.json.
     static func loadSettings() -> Settings? {
         let d = UserDefaults.standard
+        let chosen = nonEmpty(d.string(forKey: "agent.model"))
+        let vision = nonEmpty(d.string(forKey: "agent.visionModel"))
         if nonEmpty(SecretStore.get()) == nil, let v = Vault.unlocked() {
-            return Settings(key: v.key, base: v.base, model: v.model)
+            let m = chosen ?? v.model
+            return Settings(key: v.key, base: v.base, model: m, vision: vision)
         }
         let fb = claudeEnv()
         let key = nonEmpty(SecretStore.get()) ?? fb["ANTHROPIC_API_KEY"]
         var base = nonEmpty(d.string(forKey: "agent.base")) ?? fb["ANTHROPIC_BASE_URL"] ?? "https://api.anthropic.com"
         while base.hasSuffix("/") { base.removeLast() }
-        let model = nonEmpty(d.string(forKey: "agent.model")) ?? "claude-opus-5-5"
+        let model = chosen ?? "claude-opus-5-5"
         guard let key, !key.isEmpty else { return nil }
-        return Settings(key: key, base: base, model: model)
+        return Settings(key: key, base: base, model: model, vision: vision)
     }
 
     static func claudeEnv() -> [String: String] {
@@ -72,17 +78,45 @@ enum Agent {
                                          "data": jpeg.base64EncodedString()]],
             ["type": "text", "text": suggestPrompt],
         ]
-        // A fast model keeps this to a couple of seconds; fall back to the chat model.
-        let fast = Settings(key: settings.key, base: settings.base, model: suggestModel)
+        var v = settings
+        v.model = settings.visionModel
+        let sys = "你是资深调色师，回答简短。"
         let t: String
-        do { t = try await call(system: "你是资深调色师，回答简短。", content: content, maxTokens: 120, settings: fast) }
-        catch { t = try await call(system: "你是资深调色师，回答简短。", content: content, maxTokens: 120, settings: settings) }
+        do { t = try await call(system: sys, content: content, maxTokens: 120, settings: v) }
+        catch where settings.vision == nil {
+            // The default vision model may not exist on this endpoint.
+            t = try await call(system: sys, content: content, maxTokens: 120, settings: settings)
+        }
         return t.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "「」\"“”"))
             .components(separatedBy: .newlines).first ?? ""
     }
 
-    static let suggestModel = "claude-sonnet-4-6"
+    /// Fast enough (about 2.5 s) for suggestions; falls back to the chat model.
+    static let defaultVision = "claude-sonnet-4-6"
+
+    /// Model ids the endpoint offers (GET /v1/models, Anthropic format).
+    static func listModels(base: String, key: String) async throws -> [String] {
+        var b = base
+        while b.hasSuffix("/") { b.removeLast() }
+        guard let url = URL(string: b + "/v1/models?limit=1000") else {
+            throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Base URL 无效"])
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        req.setValue(key, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
+            throw NSError(domain: "Agent", code: h.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "获取失败（\(h.statusCode)）"])
+        }
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["data"] as? [[String: Any]] else {
+            throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法解析模型列表"])
+        }
+        return list.compactMap { $0["id"] as? String }
+    }
 
     static let suggestPrompt = """
     这是一张正在调色的照片（已包含当前的调整）。看清画面内容和现在的曝光、白平衡、色彩问题，\
