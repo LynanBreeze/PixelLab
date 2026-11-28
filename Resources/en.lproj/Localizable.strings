@@ -248,3 +248,4 @@
 "选择一张照片" = "Select a photo";
 "调整后" = "After";
 "调整前" = "Before";
+"左右拖动调整强度，双击恢复 100%" = "Drag left or right to set the amount, double-click for 100%";

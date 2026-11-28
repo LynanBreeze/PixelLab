@@ -10,63 +10,92 @@ struct TemplateStrip: View {
         let item = model.primarySelection
         let current = item?.params.style ?? "none"
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(L("调色模板")).font(.headline)
-                Spacer()
-                if current != "none" {
-                    Text(String(format: L("强度 %.0f%%"), (item?.params.styleAmount ?? 1) * 100))
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
+            Text(L("调色模板")).font(.headline)
             ScrollView {
                 LazyVStack(spacing: 4) {
                     ForEach(Look.menu, id: \.id) { s in
-                        Button { model.mutate { Look.switchTo(s.id, &$0) } } label: {
-                            HStack(spacing: 10) {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(.white.opacity(0.06))
-                                    .frame(width: 64, height: 48)
-                                    .overlay {
-                                        Group {
-                                            if let cg = item?.templates[s.id] {
-                                                Image(decorative: cg, scale: 1).resizable().scaledToFit()
-                                            } else if let t = item?.thumbnail {
-                                                Image(nsImage: t).resizable().scaledToFit()
-                                            }
-                                        }
-                                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                                        .padding(3)
-                                    }
-                                Text(s.name)
-                                    .lineLimit(1).minimumScaleFactor(0.8)
-                                    .foregroundStyle(current == s.id ? .primary : .secondary)
-                                Spacer()
-                                if current == s.id {
-                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .padding(4)
-                            .background(current == s.id ? Color.accentColor.opacity(0.22) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        LookRow(id: s.id, name: s.name, item: item, current: current == s.id)
                     }
                 }
             }
             .scrollIndicators(.automatic)
-            if let look = Look.find(current) {
-                BarSlider(label: L("强度"),
-                          value: Binding(get: { item?.params.styleAmount ?? 1 },
-                                         set: { v in model.mutate(coalesce: "lookAmount") { Look.setAmount(v, &$0) } }),
-                          range: 0...1, centered: false, fmt: "%.2f",
-                          onReset: { model.mutate { Look.setAmount(1, &$0) } })
-                Text(look.summary)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
         .disabled(item == nil)
+    }
+}
+
+/// One template. The chosen one doubles as its strength slider: the accent fill
+/// shows the amount, drag anywhere on the row to change it, double-click for 100%.
+private struct LookRow: View {
+    @Environment(AppModel.self) var model
+    let id: String
+    let name: String
+    let item: ImageItem?
+    let current: Bool
+    @State private var width: CGFloat = 1
+    @State private var start: Double?
+
+    var adjustable: Bool { current && id != "none" }
+    var amount: Double { item?.params.styleAmount ?? 1 }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.white.opacity(0.06))
+                .frame(width: 64, height: 48)
+                .overlay {
+                    Group {
+                        if let cg = item?.templates[id] {
+                            Image(decorative: cg, scale: 1).resizable().scaledToFit()
+                        } else if let t = item?.thumbnail {
+                            Image(nsImage: t).resizable().scaledToFit()
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .padding(3)
+                }
+            Text(name)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(current ? .primary : .secondary)
+            Spacer(minLength: 4)
+            if adjustable {
+                Text("\(Int((amount * 100).rounded()))%")
+                    .font(.callout).monospacedDigit().foregroundStyle(.primary)
+            } else if current {
+                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+            }
+        }
+        .padding(4)
+        .padding(.trailing, 6)
+        .background {
+            ZStack(alignment: .leading) {
+                if current {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.14))
+                }
+                if adjustable {
+                    Rectangle().fill(Color.accentColor.opacity(0.4))
+                        .frame(width: width * amount)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { if adjustable { model.mutate { Look.setAmount(1, &$0) } } }
+        .onTapGesture { if !current { model.mutate { Look.switchTo(id, &$0) } } }
+        .gesture(
+            DragGesture(minimumDistance: 3)
+                .onChanged { g in
+                    guard adjustable else { return }
+                    let s0 = start ?? amount
+                    start = s0
+                    let v = min(1, max(0, s0 + g.translation.width / width))
+                    model.mutate(coalesce: "lookAmount") { Look.setAmount(v, &$0) }
+                }
+                .onEnded { _ in start = nil },
+            isEnabled: adjustable
+        )
+        .help(adjustable ? L("左右拖动调整强度，双击恢复 100%") : name)
     }
 }
