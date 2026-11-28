@@ -69,6 +69,8 @@ final class ImageItem: Identifiable {
     var rating = 0
     var flag: Flag = .none
     var info: PhotoInfo?
+    /// One-line grading direction the AI suggested from the preview.
+    var suggestion: String?
 
     init(url: URL) { self.url = url }
 }

@@ -287,7 +287,9 @@ enum AgentRunner {
                 if !op.isEmpty { notes.append("（不支持的操作 \(op)）") }
             }
         }
-        RenderService.shared.render(model.images.filter { touched.contains($0.id) })
+        let changed = model.images.filter { touched.contains($0.id) }
+        changed.forEach { $0.suggestion = nil }
+        RenderService.shared.render(changed)
         return notes
     }
 

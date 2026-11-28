@@ -64,6 +64,13 @@ final class AppModel {
     var compareSplit = 0.5
 
     var agentOpen = true
+    /// Whether an API is set up; refreshed when the settings change.
+    var apiBound = Agent.loadSettings() != nil
+    /// Opens the API settings popover on the side rail.
+    var showAPISettings = false {
+        didSet { if !showAPISettings { refreshAPI() } }
+    }
+    func refreshAPI() { apiBound = Agent.loadSettings() != nil }
     /// Set by the agent; SideRail opens the export window and clears it.
     var exportRequested = false
     var chatExpanded = false

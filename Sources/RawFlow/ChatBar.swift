@@ -48,13 +48,25 @@ struct ChatBar: View {
                 .disabled(model.chat.isEmpty)
                 .help(model.chatExpanded ? "收起对话" : "显示完整对话")
 
-                TextField(model.selection.count > 1 ? "描述想要的效果，会作用于选中的 \(model.selection.count) 张…"
-                                                    : "描述想要的效果，例如「暖一点，秋天胶片感」",
-                          text: $input, axis: .vertical)
+                TextField(placeholder, text: $input, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
                     .focused($focused)
                     .onSubmit(submit)
+                    // Tab takes the suggested direction into the field.
+                    .onKeyPress(.tab) {
+                        guard input.isEmpty, let s = suggestion else { return .ignored }
+                        input = s
+                        return .handled
+                    }
+                    .disabled(!model.apiBound)
+                    // Without an API, a click opens the binding popover instead.
+                    .overlay {
+                        if !model.apiBound {
+                            Color.clear.contentShape(Rectangle())
+                                .onTapGesture { model.showAPISettings = true }
+                        }
+                    }
 
                 if model.agentBusy {
                     ProgressView().controlSize(.small).frame(width: 28, height: 28)
@@ -68,6 +80,7 @@ struct ChatBar: View {
                 }
             }
         }
+        .task(id: suggestKey) { await fetchSuggestion() }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: chatWidth)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -90,6 +103,40 @@ struct ChatBar: View {
                 .background(m.role == "user" ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.08),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if m.role == "assistant" { Spacer(minLength: 60) }
+        }
+    }
+
+    var suggestion: String? {
+        guard model.selection.count == 1, let s = model.primarySelection?.suggestion, !s.isEmpty else { return nil }
+        return s
+    }
+
+    var placeholder: String {
+        if !model.apiBound { return "请绑定 API，点击这里设置" }
+        if focused, input.isEmpty {
+            if let s = suggestion { return "按 Tab 输入：\(s)" }
+            if model.selection.count == 1, model.primarySelection?.preview != nil { return "正在看这张照片…" }
+        }
+        if model.selection.count > 1 { return "描述想要的效果，会作用于选中的 \(model.selection.count) 张…" }
+        return "描述想要的效果，例如「暖一点，秋天胶片感」"
+    }
+
+    /// Changes when a new photo is shown, its preview first arrives, the API is
+    /// bound, or an AI edit clears the old suggestion.
+    var suggestKey: String {
+        guard model.apiBound, model.selection.count == 1, let i = model.primarySelection,
+              i.preview != nil, i.suggestion == nil else { return "" }
+        return i.id.uuidString
+    }
+
+    func fetchSuggestion() async {
+        guard !suggestKey.isEmpty, let item = model.primarySelection else { return }
+        // Let the preview settle, and skip photos the user only flicks past.
+        try? await Task.sleep(for: .milliseconds(800))
+        guard !Task.isCancelled, item.suggestion == nil, let cg = item.preview,
+              let settings = Agent.loadSettings() else { return }
+        if let s = try? await Agent.suggest(cg, settings: settings), !s.isEmpty, !Task.isCancelled {
+            item.suggestion = s
         }
     }
 

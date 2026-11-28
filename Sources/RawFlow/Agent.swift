@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// Calls the company Anthropic-compatible gateway and turns a natural-language
 /// request into structured parameter changes for the selected photos.
@@ -59,6 +60,45 @@ enum Agent {
     """
 
     static func send(userText: String, settings: Settings) async throws -> String {
+        extractJSON(try await call(system: skill, content: userText, maxTokens: 2000, settings: settings))
+    }
+
+    /// Looks at the current preview and proposes one grading direction, phrased
+    /// as something the user could send straight to the chat.
+    static func suggest(_ image: CGImage, settings: Settings) async throws -> String {
+        guard let jpeg = jpegData(image, maxEdge: 768) else { return "" }
+        let content: [[String: Any]] = [
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
+                                         "data": jpeg.base64EncodedString()]],
+            ["type": "text", "text": suggestPrompt],
+        ]
+        // A fast model keeps this to a couple of seconds; fall back to the chat model.
+        let fast = Settings(key: settings.key, base: settings.base, model: suggestModel)
+        let t: String
+        do { t = try await call(system: "你是资深调色师，回答简短。", content: content, maxTokens: 120, settings: fast) }
+        catch { t = try await call(system: "你是资深调色师，回答简短。", content: content, maxTokens: 120, settings: settings) }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "「」\"“”"))
+            .components(separatedBy: .newlines).first ?? ""
+    }
+
+    static let suggestModel = "claude-sonnet-4-6"
+
+    static let suggestPrompt = """
+    这是一张正在调色的照片（已包含当前的调整）。看清画面内容和现在的曝光、白平衡、色彩问题，\
+    给出最值得做的调色方向。用一句不超过 30 个字的中文，写成用户对调色助手说的话，\
+    例如：压暗过曝的天空，提亮人物，整体暖一点。只输出这句话。
+    """
+
+    static func jpegData(_ cg: CGImage, maxEdge: Int) -> Data? {
+        let small = Renderer.downscale(cg, maxEdge: maxEdge) ?? cg
+        let d = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(d, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dst, small, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        return CGImageDestinationFinalize(dst) ? d as Data : nil
+    }
+
+    static func call(system: String, content: Any, maxTokens: Int, settings: Settings) async throws -> String {
         guard let url = URL(string: settings.base + "/v1/messages") else {
             throw NSError(domain: "Agent", code: 2, userInfo: [NSLocalizedDescriptionKey: "Base URL 无效"])
         }
@@ -69,20 +109,24 @@ enum Agent {
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         let body: [String: Any] = [
             "model": settings.model,
-            "max_tokens": 2000,
-            "system": skill,
-            "messages": [["role": "user", "content": userText]],
+            "max_tokens": maxTokens,
+            "system": system,
+            "messages": [["role": "user", "content": content]],
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
+            throw NSError(domain: "Agent", code: h.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "网关返回 \(h.statusCode)"])
+        }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = obj["content"] as? [[String: Any]],
               let text = content.first(where: { ($0["type"] as? String) == "text" })?["text"] as? String
         else {
             throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法解析网关响应"])
         }
-        return extractJSON(text)
+        return text
     }
 
     /// Strip markdown fences / surrounding prose to isolate the JSON object.

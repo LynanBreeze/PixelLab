@@ -7,10 +7,10 @@ import IOKit
 struct SideRail: View {
     @Environment(AppModel.self) var model
     @Environment(\.openWindow) private var openWindow
-    @State private var showSettings = false
     @Namespace private var ns
 
     var body: some View {
+        @Bindable var model = model
         GlassEffectContainer(spacing: 12) {
             VStack(spacing: 12) {
                 group {
@@ -57,8 +57,10 @@ struct SideRail: View {
                     button("sparkles", help: model.agentOpen ? "关闭 AI 对话" : "打开 AI 对话", on: model.agentOpen) {
                         withAnimation(.smooth(duration: 0.3)) { model.agentOpen.toggle() }
                     }
-                    button("key", help: "API 设置", on: showSettings) { showSettings = true }
-                        .popover(isPresented: $showSettings, arrowEdge: .leading) { APISettingsView() }
+                    button("key", help: "API 设置", on: model.showAPISettings) { model.showAPISettings = true }
+                        .popover(isPresented: $model.showAPISettings, arrowEdge: .leading) {
+                            APISettingsView().environment(model)
+                        }
                 }
             }
         }
@@ -69,7 +71,7 @@ struct SideRail: View {
         .onAppear {
             if Agent.loadSettings() == nil && !UserDefaults.standard.bool(forKey: "api.promptedOnce") {
                 UserDefaults.standard.set(true, forKey: "api.promptedOnce")
-                Task { try? await Task.sleep(for: .seconds(1)); showSettings = true }
+                Task { try? await Task.sleep(for: .seconds(1)); model.showAPISettings = true }
             }
         }
     }
@@ -119,6 +121,7 @@ struct SideRail: View {
 }
 
 struct APISettingsView: View {
+    @Environment(AppModel.self) var model
     @AppStorage("agent.base") private var base = ""
     @AppStorage("agent.model") private var modelName = ""
     @State private var key = SecretStore.get() ?? ""
@@ -149,6 +152,7 @@ struct APISettingsView: View {
                 Label("已解锁，AI 助手可以使用", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
                 Button("清除口令") {
                     SecretStore.setPassphrase(""); unlocked = false; pass = ""; status = ""
+                    model.refreshAPI()
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -169,6 +173,7 @@ struct APISettingsView: View {
 
     func unlock() {
         if Vault.unlock(pass) { unlocked = true; status = ""; pass = "" } else { status = "口令不对" }
+        model.refreshAPI()
     }
 
     var own: some View {
@@ -188,6 +193,7 @@ struct APISettingsView: View {
                 Button("保存") {
                     SecretStore.set(key.trimmingCharacters(in: .whitespacesAndNewlines))
                     status = Agent.loadSettings() == nil ? "缺少 API Key" : "已保存"
+                    model.refreshAPI()
                 }
                 .buttonStyle(.glassProminent)
             }
