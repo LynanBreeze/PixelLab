@@ -92,7 +92,8 @@ struct DropperOverlay: View {
             }
             anchor = Anchor(slot: i, start: pts[i].y)
         case .hue, .saturation, .luminance:
-            let (h, s, _) = Grading.rgbToHsl((c.x, c.y, c.z))
+            let peak = max(1.0, max(c.x, max(c.y, c.z)))
+            let (h, s, _) = Grading.rgbToHsl((min(1, max(0, c.x / peak)), min(1, max(0, c.y / peak)), min(1, max(0, c.z / peak))))
             guard s > 0.04 else { return }   // grey: no colour to pick
             let slot = Int((h / 60).rounded()) % 6
             model.selectiveSlot = slot

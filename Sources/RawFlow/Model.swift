@@ -85,9 +85,10 @@ enum DropperMode: Hashable {
 }
 
 enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
-    case jpeg = "JPEG", heif = "HEIF", png = "PNG", tiff = "TIFF 16-bit"
+    case jpeg = "JPEG", heif = "HEIF", png = "PNG", tiff = "TIFF 16-bit", exr = "OpenEXR"
     var id: String { rawValue }
     var lossy: Bool { self == .jpeg || self == .heif }
+    var supportsPhotos: Bool { self != .exr }
 }
 
 enum ExportSize: Int, CaseIterable, Identifiable, Sendable {
@@ -97,15 +98,28 @@ enum ExportSize: Int, CaseIterable, Identifiable, Sendable {
 }
 
 enum ExportColorSpace: String, CaseIterable, Identifiable, Sendable {
-    case sRGB = "sRGB", p3 = "Display P3"
+    case sRGB = "sRGB", p3 = "Display P3", rec2020 = "Rec.2020"
     var id: String { rawValue }
+}
+
+enum ExportHDRMode: String, CaseIterable, Identifiable, Sendable {
+    case gainMap, directHDR, sdr
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .gainMap: L("HDR 增益图（iPhone / Ultra HDR · 推荐）")
+        case .directHDR: L("纯 10-bit PQ / 浮点（仅专业后期）")
+        case .sdr: L("色调映射为标准 SDR")
+        }
+    }
 }
 
 struct ExportOptions: Sendable {
     var format: ExportFormat = .jpeg
     var quality = 0.92
     var size: ExportSize = .original
-    var colorSpace: ExportColorSpace = .sRGB
+    var colorSpace: ExportColorSpace = .p3
+    var hdrMode: ExportHDRMode = .gainMap
     var keepMetadata = true
 }
 

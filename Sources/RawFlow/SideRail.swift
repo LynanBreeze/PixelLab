@@ -49,6 +49,13 @@ struct SideRail: View {
                     button("rectangle.split.2x1", help: L("调整前后对比"), on: model.compareOn) {
                         withAnimation(.smooth) { model.compareOn.toggle() }
                     }
+                    if model.primarySelection?.params.hdr == true {
+                        button(model.sdrProof ? "sun.min.fill" : "sun.min",
+                               help: L("SDR 兼容预览（模拟 iOS 低电量模式或非 HDR 应用） ⌥⌘H"),
+                               on: model.sdrProof) {
+                            withAnimation(.smooth(duration: 0.2)) { model.toggleSDRProof() }
+                        }
+                    }
                 }
 
                 group {

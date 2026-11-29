@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "RawFlow",
             path: "Sources/RawFlow"
-        )
+        ),
+        .testTarget(
+            name: "RawFlowTests",
+            dependencies: ["RawFlow"],
+            path: "Tests/RawFlowTests"
+        ),
     ]
 )

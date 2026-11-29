@@ -6,18 +6,20 @@ import Photos
 /// add to Photos, or hand the files to AirDrop / the system share sheet.
 struct ExportWindow: View {
     @Environment(AppModel.self) var model
-    @AppStorage("export.format") private var format: ExportFormat = .jpeg
+    @AppStorage("export.format.v2") private var format: ExportFormat = .jpeg
     @AppStorage("export.quality") private var quality = 0.92
     @AppStorage("export.size") private var size: ExportSize = .original
-    @AppStorage("export.colorSpace") private var colorSpace: ExportColorSpace = .sRGB
+    @AppStorage("export.colorSpace.v2") private var colorSpace: ExportColorSpace = .p3
+    @AppStorage("export.hdrMode.v2") private var hdrMode: ExportHDRMode = .gainMap
     @AppStorage("export.metadata") private var keepMetadata = true
     @AppStorage("export.folder") private var folderPath = ""
     @State private var result = ""
     @State private var shareAnchor = AnchorHolder()
 
     var targets: [ImageItem] { model.selection.isEmpty ? model.images : model.selectedItems }
+    var hdrCount: Int { targets.filter(\.params.hdr).count }
     var options: ExportOptions {
-        ExportOptions(format: format, quality: quality, size: size, colorSpace: colorSpace, keepMetadata: keepMetadata)
+        ExportOptions(format: format, quality: quality, size: size, colorSpace: colorSpace, hdrMode: hdrMode, keepMetadata: keepMetadata)
     }
 
     var body: some View {
@@ -35,7 +37,7 @@ struct ExportWindow: View {
             }
         }
         .padding(.horizontal, 22).padding(.top, 34).padding(.bottom, 22)
-        .frame(width: 440)
+        .frame(width: 470)
         .background(.ultraThinMaterial)
         .disabled(model.exporting)
     }
@@ -56,14 +58,64 @@ struct ExportWindow: View {
             .frame(width: 80, height: 56)
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("导出 %d 张照片", targets.count)).font(.headline)
-                Text(model.selection.isEmpty ? L("未选择照片，将导出整个图库") : L("导出当前选中的照片"))
+                Text(headerSubtitle)
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
+    var headerSubtitle: String {
+        if hdrCount > 0 {
+            return model.selection.isEmpty
+                ? L("未选择照片，将导出整个图库（含 %d 张 HDR）", hdrCount)
+                : L("导出当前选中的照片（含 %d 张 HDR）", hdrCount)
+        }
+        return model.selection.isEmpty ? L("未选择照片，将导出整个图库") : L("导出当前选中的照片")
+    }
+
+    var hdrNote: String {
+        if hdrMode == .sdr {
+            return L("将通过系统色调映射把 HDR 高光柔和压缩为标准 SDR。")
+        }
+        switch format {
+        case .jpeg:
+            return L("8-bit Display P3 基图 + 缩略图 + Ultra HDR / ISO / Apple 增益图，直传小米/安卓、微信发送及苹果相册均完美显示。")
+        case .heif:
+            return hdrMode == .gainMap
+                ? L("iPhone 原生规格：8-bit P3 基图 + 缩略图 + Apple / ISO 双增益图；苹果生态与微信极佳，但电脑端 LocalSend 直传小米/安卓不识别 HEIC 增益图，跨平台直传请选「全平台兼容 JPEG」。")
+                : L("⚠️ 纯 10-bit PQ 无 SDR 基图与缩略图，微信缩略图及直传小米/安卓可能显示异常；日常分享请选上方推荐预设。")
+        case .png:
+            return L("PNG 将以 16-bit PQ 编码保存完整 HDR 动态范围。")
+        case .tiff:
+            return L("TIFF 将以 16-bit 线性浮点格式保存完整 HDR 数据。")
+        case .exr:
+            return L("OpenEXR 将以半精度线性浮点保存未压缩的 HDR 场景光数据。")
+        }
+    }
+
     var settings: some View {
         Form {
+            if hdrCount > 0 {
+                LabeledContent(L("推荐预设")) {
+                    HStack(spacing: 6) {
+                        Button {
+                            format = .jpeg; colorSpace = .p3; hdrMode = .gainMap
+                        } label: {
+                            Chip(text: L("全平台兼容 JPEG"), on: format == .jpeg && colorSpace == .p3 && hdrMode == .gainMap)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("直传小米/安卓、微信及网页首选"))
+
+                        Button {
+                            format = .heif; colorSpace = .p3; hdrMode = .gainMap
+                        } label: {
+                            Chip(text: L("iPhone 原生 HEIF"), on: format == .heif && colorSpace == .p3 && hdrMode == .gainMap)
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("同 iPhone 相机原生 8-bit P3 + 双增益图格式"))
+                    }
+                }
+            }
             Picker(L("格式"), selection: $format) {
                 ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -81,6 +133,14 @@ struct ExportWindow: View {
             Picker(L("色彩空间"), selection: $colorSpace) {
                 ForEach(ExportColorSpace.allCases) { Text($0.rawValue).tag($0) }
             }
+            if hdrCount > 0 {
+                Picker(L("动态范围"), selection: $hdrMode) {
+                    ForEach(ExportHDRMode.allCases) { Text($0.label).tag($0) }
+                }
+                Text(hdrNote)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle(L("保留拍摄信息 (EXIF / GPS)"), isOn: $keepMetadata)
         }
         .formStyle(.columns)
@@ -93,8 +153,10 @@ struct ExportWindow: View {
                     folderPath.isEmpty ? L("选择位置…") : (folderPath as NSString).lastPathComponent)
             }
             Button { Task { await addToPhotos() } } label: {
-                row("photo.on.rectangle", L("添加到照片"), L("存入「照片」图库"))
+                row("photo.on.rectangle", L("添加到照片"),
+                    format.supportsPhotos ? L("存入「照片」图库") : L("OpenEXR 请使用存储到文件夹"))
             }
+            .disabled(!format.supportsPhotos)
             Button { Task { await share() } } label: {
                 row("dot.radiowaves.left.and.right", L("AirDrop 与其他共享方式"), L("隔空投送、信息、邮件…"))
             }

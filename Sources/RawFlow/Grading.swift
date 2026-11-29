@@ -100,6 +100,79 @@ enum Grading {
         return out.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
+    /// +4 EV (`16.0` linear) in C1-smooth curve space (`[0, 1]` = sRGB OETF, `(1, 1.5]` = log HDR).
+    static let hdrMaxCurve: Double = 1.5
+    static let hdrLogA: Double = 0.125652252
+    static let hdrLogB: Double = 3.498411910
+
+    /// Spline over `[p.first.x, p.last.x]` with C1 tangent extrapolation outside the ends.
+    static func hdrCurve(_ input: [CurvePoint]) -> (Double) -> Double {
+        let p = input.sorted { $0.x < $1.x }
+        guard p.count >= 2 else { return { $0 } }
+        let base = spline(p)
+        let x0 = p[0].x, y0 = p[0].y
+        let xN = p[p.count - 1].x, yN = p[p.count - 1].y
+        let span = max(1e-4, xN - x0)
+        let d0 = min(0.04, span * 0.5), d1 = min(0.04, span * 0.5)
+        let s0 = min(2.0, max(0.0, (base(x0 + d0) - y0) / d0))
+        let s1 = min(2.5, max(0.15, (yN - base(xN - d1)) / d1))
+        return { x in
+            if x < x0 { return y0 + s0 * (x - x0) }
+            if x > xN { return yN + s1 * (x - xN) }
+            return base(x)
+        }
+    }
+
+    /// 1D RGB curve + levels table covering `[0, hdrMaxCurve]` (+4 EV) with
+    /// endpoint values & tangent slopes for extrapolation beyond +4 EV.
+    static let identityTable1D: (lut: [SIMD4<Float>], y0: SIMD3<Float>, s0: SIMD3<Float>, y1: SIMD3<Float>, s1: SIMD3<Float>) = (
+        lut: (0..<192).map { i in
+            let v = Float(Double(i) / 191.0 * hdrMaxCurve)
+            return SIMD4(v, v, v, 1)
+        },
+        y0: .zero, s0: SIMD3(1, 1, 1),
+        y1: SIMD3(repeating: Float(hdrMaxCurve)), s1: SIMD3(1, 1, 1)
+    )
+
+    static func table1D(_ g: ColorGrade, size: Int = 192) -> (lut: [SIMD4<Float>], y0: SIMD3<Float>, s0: SIMD3<Float>, y1: SIMD3<Float>, s1: SIMD3<Float>) {
+        let master = hdrCurve(g.curves[0])
+        let masterLevels = levels(g.levels[0])
+        let mLv1 = masterLevels(1.0)
+        let mLvSlope = min(2.5, max(0.15, (mLv1 - masterLevels(0.96)) / 0.04))
+
+        var eval: [(Double) -> Double] = []
+        for c in 0..<3 {
+            let cv = hdrCurve(g.curves[c + 1])
+            let lv = levels(g.levels[c + 1])
+            let lv1 = lv(1.0)
+            let lvSlope = min(2.5, max(0.15, (lv1 - lv(0.96)) / 0.04))
+            eval.append { x in
+                let v1 = x <= 1.0 ? lv(x) : lv1 + lvSlope * (x - 1.0)
+                let v2 = v1 <= 1.0 ? masterLevels(v1) : mLv1 + mLvSlope * (v1 - 1.0)
+                return max(0.0, master(cv(v2)))
+            }
+        }
+        var lut = [SIMD4<Float>](repeating: SIMD4(0, 0, 0, 1), count: size)
+        for i in 0..<size {
+            let x = Double(i) / Double(size - 1) * hdrMaxCurve
+            lut[i] = SIMD4(Float(eval[0](x)), Float(eval[1](x)), Float(eval[2](x)), 1)
+        }
+        let maxX = hdrMaxCurve
+        let y0 = SIMD3<Float>(Float(eval[0](0)), Float(eval[1](0)), Float(eval[2](0)))
+        let y1 = SIMD3<Float>(Float(eval[0](maxX)), Float(eval[1](maxX)), Float(eval[2](maxX)))
+        let s0 = SIMD3<Float>(
+            Float(min(2.0, max(0.0, (eval[0](0.04) - eval[0](0)) / 0.04))),
+            Float(min(2.0, max(0.0, (eval[1](0.04) - eval[1](0)) / 0.04))),
+            Float(min(2.0, max(0.0, (eval[2](0.04) - eval[2](0)) / 0.04)))
+        )
+        let s1 = SIMD3<Float>(
+            Float(min(2.5, max(0.15, (eval[0](maxX) - eval[0](maxX - 0.08)) / 0.08))),
+            Float(min(2.5, max(0.15, (eval[1](maxX) - eval[1](maxX - 0.08)) / 0.08))),
+            Float(min(2.5, max(0.15, (eval[2](maxX) - eval[2](maxX - 0.08)) / 0.08)))
+        )
+        return (lut, y0, s0, y1, s1)
+    }
+
     static func selective(_ c: (Double, Double, Double), _ adj: [HSLAdjust]) -> (Double, Double, Double) {
         var (h, s, l) = rgbToHsl(c)
         guard s > 0.002 else { return c }
@@ -152,4 +225,15 @@ enum Grading {
 
 struct Histogram: Equatable, Sendable {
     var r: [Float], g: [Float], b: [Float], l: [Float]
+    /// Fraction of bins representing `[0, 1]` SDR range (`1.0` when SDR, `< 1.0` when HDR includes headroom bins).
+    var sdrSplit: Double = 1.0
+    var peakHeadroomEV: Double = 0
+    var hdrPixelRatio: Double = 0
+
+    var sdrOnly: Histogram {
+        guard sdrSplit < 0.999 else { return self }
+        let n = max(2, Int((Double(l.count) * sdrSplit).rounded()))
+        return Histogram(r: Array(r.prefix(n)), g: Array(g.prefix(n)),
+                         b: Array(b.prefix(n)), l: Array(l.prefix(n)))
+    }
 }

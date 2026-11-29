@@ -55,10 +55,12 @@ enum Agent {
     static let fallbackPrompt = """
     You control PixelLab, a macOS RAW photo editor built on Apple RAW (CIRAWFilter).
     Parameters (units like Lightroom):
+    hdr true/false (preserve highlight headroom for EDR displays and HDR exports); hdrHeadroom 0..4 EV (highlight ceiling above SDR white, default 2.0);
     exposure EV -5..5 (0 = as shot); contrast -1..1; boost 0..1 (RAW base curve, default 1);
     highlights/shadows/whites/blacks -1..1; temperature Kelvin 2000..12000 (absolute white balance);
     tint -150..150 (absolute); saturation/vibrance -1..1; sharpness/detail/luminanceNR/colorNR 0..1; film grain grainAmount/grainSize/grainRoughness 0..1;
     straighten degrees -15..15; vignette -1..1; style one of none|autumn_film|cool_matte|japanese|teal_orange|bw_classic|fade (a look template: it writes its own changes into the sliders, curves and selective colour); styleAmount 0..1 (template strength).
+    You can also use op "curve" with points in 0..1 (or 0..1.5 when hdr is true, where 1.0..1.5 covers HDR highlights +0..+4 EV).
     The user message lists each selected image with its current values.
     Respond ONLY with JSON: {"reply":"<short Chinese reply>","actions":[{"op":"set","image":"<name or *>", <param>:<value>, ...}]}
     Values are absolute targets, not deltas. "image":"*" means every selected image; use per-image actions when images need different values.

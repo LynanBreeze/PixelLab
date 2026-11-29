@@ -47,6 +47,11 @@ struct AppCommands: Commands {
 
         CommandMenu(L("照片")) {
             let none = model.selection.isEmpty
+            Button(L("上一张") + "   ↑") { model.stepSelection(-1) }
+                .disabled(model.visibleImages.isEmpty)
+            Button(L("下一张") + "   ↓") { model.stepSelection(1) }
+                .disabled(model.visibleImages.isEmpty)
+            Divider()
             // Shortcuts here are shown only; the keys themselves are handled by
             // AppModel.installKeys so they don't fire while typing.
             Menu(L("星标")) {
@@ -101,8 +106,13 @@ struct AppCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.command, .option])
             Toggle(L("调整前后对比"), isOn: Binding(get: { model.compareOn }, set: { model.compareOn = $0 }))
                 .keyboardShortcut("y", modifiers: .command)
+            Toggle(L("SDR 兼容预览"), isOn: Binding(get: { model.sdrProof }, set: { model.setSDRProof($0) }))
+                .keyboardShortcut("h", modifiers: [.command, .option])
+                .disabled(model.primarySelection?.params.hdr != true)
             Toggle(L("AI 对话"), isOn: Binding(get: { model.agentOpen }, set: { model.agentOpen = $0 }))
                 .keyboardShortcut("k", modifiers: .command)
+            Toggle(L("全屏预览") + "   Space", isOn: Binding(get: { model.fullScreenPreview }, set: { model.setFullScreenPreview($0) }))
+                .disabled(model.visibleImages.isEmpty)
             Divider()
             Menu(L("调整")) {
                 ForEach(ToolTab.allCases) { t in

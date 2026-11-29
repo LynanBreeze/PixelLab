@@ -1,10 +1,21 @@
 import SwiftUI
 import Observation
 
+struct ChatTarget: Identifiable, Hashable {
+    let id: UUID
+    let name: String
+}
+
 struct ChatMessage: Identifiable {
     let id = UUID()
     let role: String   // "user" | "assistant"
     var text: String
+    var targets: [ChatTarget] = []
+}
+
+struct LibraryScrollRequest: Equatable {
+    let id: UUID
+    let nonce = UUID()
 }
 
 @Observable
@@ -51,7 +62,16 @@ final class AppModel {
         if case .curve(let c) = m { curveChannel = c }
     }
 
-    func selectAll() { selection = Set(visibleImages.map(\.id)) }
+    func clearTextFocus() {
+        if NSApp?.keyWindow?.firstResponder is NSText {
+            NSApp?.keyWindow?.makeFirstResponder(nil)
+        }
+    }
+
+    func selectAll() {
+        clearTextFocus()
+        selection = Set(visibleImages.map(\.id))
+    }
 
     /// Rotates the selected photos by quarter turns; resets the crop like the panel buttons.
     func rotate(_ q: Int) {
@@ -68,6 +88,10 @@ final class AppModel {
     var copiedParams: Params?
 
     var compareOn = false
+    /// Non-destructive SDR tone-map soft-proofing for HDR photos.
+    var sdrProof = false
+    var displayHeadroomEV: Double = 0
+    var displayPotentialEV: Double = 0
     var showInfo = UserDefaults.standard.bool(forKey: "overlay.info") {
         didSet { UserDefaults.standard.set(showInfo, forKey: "overlay.info") }
     }
@@ -103,6 +127,8 @@ final class AppModel {
     }
     var chat: [ChatMessage] = []
     var agentBusy = false
+    var libraryScrollRequest: LibraryScrollRequest?
+    var fullScreenPreview = false
 
     var exporting = false
     var exportProgress = 0.0
@@ -111,9 +137,11 @@ final class AppModel {
     /// Photos the filter hides drop out of the selection, so edits never hit unseen images.
     var filter = LibraryFilter() {
         didSet {
+            clearTextFocus()
             let visible = Set(visibleImages.map(\.id))
             selection = selection.intersection(visible)
             if selection.isEmpty, let first = visibleImages.first { selection = [first.id] }
+            if visibleImages.isEmpty && fullScreenPreview { setFullScreenPreview(false) }
         }
     }
     /// The library after the filter; what the grid, ⌘A and ⇧-ranges use.
@@ -188,6 +216,7 @@ final class AppModel {
     /// Finder rules: click selects one, ⌘ toggles one, ⇧ selects the range from
     /// the anchor (⌘⇧ adds that range to the current selection).
     func select(_ item: ImageItem, modifiers: NSEvent.ModifierFlags) {
+        clearTextFocus()
         let cmd = modifiers.contains(.command), shift = modifiers.contains(.shift)
         let list = visibleImages
         if shift, let a = anchor, let i = list.firstIndex(where: { $0.id == a }),
@@ -204,7 +233,65 @@ final class AppModel {
         anchor = item.id
     }
 
+    func jumpTo(_ id: UUID) {
+        guard let item = images.first(where: { $0.id == id }) else { return }
+        if filter.isActive && !filter.matches(item) { filter = LibraryFilter() }
+        clearTextFocus()
+        selection = [item.id]
+        anchor = item.id
+        libraryScrollRequest = LibraryScrollRequest(id: item.id)
+    }
+
+    func jumpToAll(_ ids: [UUID]) {
+        let items = images.filter { ids.contains($0.id) }
+        guard let first = items.first else { return }
+        if filter.isActive && items.contains(where: { !filter.matches($0) }) { filter = LibraryFilter() }
+        clearTextFocus()
+        selection = Set(items.map(\.id))
+        anchor = first.id
+        libraryScrollRequest = LibraryScrollRequest(id: first.id)
+    }
+
+    /// Steps forward (`+1`) or backward (`-1`) through `visibleImages`, clamping at bounds.
+    func stepSelection(_ delta: Int) {
+        let list = visibleImages
+        guard !list.isEmpty else { return }
+        let target: ImageItem
+        if let cur = primarySelection, let idx = list.firstIndex(where: { $0.id == cur.id }) {
+            let nextIdx = min(list.count - 1, max(0, idx + delta))
+            target = list[nextIdx]
+        } else {
+            target = delta >= 0 ? list[0] : list[list.count - 1]
+        }
+        clearTextFocus()
+        selection = [target.id]
+        anchor = target.id
+        libraryScrollRequest = LibraryScrollRequest(id: target.id)
+    }
+
+    func setFullScreenPreview(_ on: Bool) {
+        if on {
+            guard !visibleImages.isEmpty else { return }
+            if selection.isEmpty, let first = visibleImages.first {
+                selection = [first.id]
+                anchor = first.id
+            }
+            clearTextFocus()
+            fullScreenPreview = true
+            FullScreenPreviewController.shared.open(model: self)
+        } else {
+            guard fullScreenPreview else { return }
+            fullScreenPreview = false
+            FullScreenPreviewController.shared.close()
+        }
+    }
+
+    func toggleFullScreenPreview() {
+        setFullScreenPreview(!fullScreenPreview)
+    }
+
     func switchTab(_ t: ToolTab) {
+        clearTextFocus()
         guard t != tab else { return }
         // Set the direction first so the outgoing panel picks it up too.
         tabForward = t.rawValue > tab.rawValue
@@ -278,14 +365,69 @@ final class AppModel {
         }
     }
 
+    func refreshDisplayEDR() {
+        let edr = DisplayEDR.headroomEV()
+        displayHeadroomEV = edr.current
+        displayPotentialEV = edr.potential
+    }
+
+    func toggleSDRProof() {
+        sdrProof.toggle()
+        RenderService.shared.sdrProof = sdrProof
+        RenderService.shared.render(selectedItems)
+    }
+
+    func setSDRProof(_ on: Bool) {
+        guard sdrProof != on else { return }
+        sdrProof = on
+        RenderService.shared.sdrProof = on
+        RenderService.shared.render(selectedItems)
+    }
+
     /// Lightroom keys: 0–5 stars, 6–9 colour labels, P pick, X / Delete / ⌘⌫ reject,
     /// U unflag. Ignored while typing.
     private var keyMonitor: Any?
+    private var screenObservers: [NSObjectProtocol] = []
     func installKeys() {
+        refreshDisplayEDR()
+        if screenObservers.isEmpty {
+            let nc = NotificationCenter.default
+            screenObservers = [
+                nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshDisplayEDR() }
+                },
+                nc.addObserver(forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshDisplayEDR() }
+                }
+            ]
+        }
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, !(NSApp.keyWindow?.firstResponder is NSText), !self.selection.isEmpty else { return e }
+            guard let self, !self.showAPISettings,
+                  let keyWin = NSApp?.keyWindow,
+                  !(keyWin is NSPanel),
+                  keyWin.identifier?.rawValue != "export",
+                  !(keyWin.firstResponder is NSText)
+            else { return e }
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
+            if mods.isEmpty {
+                switch e.keyCode {
+                case 53 where self.fullScreenPreview:   // Esc
+                    self.setFullScreenPreview(false); return nil
+                case 49 where !self.visibleImages.isEmpty: // Space
+                    self.toggleFullScreenPreview(); return nil
+                case 126 where !self.visibleImages.isEmpty: // ↑
+                    self.stepSelection(-1); return nil
+                case 125 where !self.visibleImages.isEmpty: // ↓
+                    self.stepSelection(1); return nil
+                case 123 where self.fullScreenPreview:  // ←
+                    self.stepSelection(-1); return nil
+                case 124 where self.fullScreenPreview:  // →
+                    self.stepSelection(1); return nil
+                default: break
+                }
+            }
+            guard !self.selection.isEmpty else { return e }
             // Backspace (51) or forward delete (117), alone or with ⌘.
             if (e.keyCode == 51 || e.keyCode == 117), mods.isEmpty || mods == .command {
                 self.setFlag(.reject); return nil

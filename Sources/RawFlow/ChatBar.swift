@@ -29,12 +29,17 @@ struct ChatBar: View {
                 }
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if let last = model.chat.last {
-                Text(last.text)
-                    .font(.callout)
-                    .foregroundStyle(last.role == "user" ? .secondary : .primary)
-                    .lineLimit(2)
-                    .padding(.horizontal, 6)
-                    .transition(.opacity)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(last.text)
+                        .font(.callout)
+                        .foregroundStyle(last.role == "user" ? .secondary : .primary)
+                        .lineLimit(2)
+                    if last.role == "assistant" && !last.targets.isEmpty {
+                        targetChips(last.targets)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .transition(.opacity)
             }
 
             HStack(spacing: 8) {
@@ -106,6 +111,16 @@ struct ChatBar: View {
             }
         }
         .onDisappear { if let m = keyMonitor { NSEvent.removeMonitor(m) }; keyMonitor = nil }
+        .onChange(of: model.selection) {
+            focused = false
+            model.clearTextFocus()
+        }
+        .onChange(of: model.agentOpen) { _, open in
+            if !open {
+                focused = false
+                model.clearTextFocus()
+            }
+        }
         .animation(.smooth(duration: 0.2), value: showsTabHint)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: chatWidth)
@@ -122,13 +137,63 @@ struct ChatBar: View {
     func bubble(_ m: ChatMessage) -> some View {
         HStack {
             if m.role == "user" { Spacer(minLength: 60) }
-            Text(m.text)
-                .font(.callout)
-                .textSelection(.enabled)
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(m.role == "user" ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(m.text)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                if m.role == "assistant" && !m.targets.isEmpty {
+                    targetChips(m.targets)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(m.role == "user" ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if m.role == "assistant" { Spacer(minLength: 60) }
+        }
+    }
+
+    @ViewBuilder
+    func targetChips(_ targets: [ChatTarget]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                if targets.count > 1 {
+                    let allSelected = model.selection == Set(targets.map(\.id))
+                    Button {
+                        focused = false
+                        model.jumpToAll(targets.map(\.id))
+                    } label: {
+                        Text(L("全部 %d 张", targets.count))
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(allSelected ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.10),
+                                        in: Capsule())
+                            .overlay(Capsule().stroke(allSelected ? Color.accentColor.opacity(0.7) : Color.white.opacity(0.14), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(targets) { t in
+                    let exists = model.images.contains(where: { $0.id == t.id })
+                    let isSelected = model.selection == [t.id]
+                    Button {
+                        focused = false
+                        model.jumpTo(t.id)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "photo").font(.system(size: 10))
+                            Text(t.name).font(.caption2.weight(.medium)).lineLimit(1)
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(isSelected ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.10),
+                                    in: Capsule())
+                        .overlay(Capsule().stroke(isSelected ? Color.accentColor.opacity(0.7) : Color.white.opacity(0.14), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!exists)
+                    .opacity(exists ? 1 : 0.45)
+                    .help(L("跳转到 %@", t.name))
+                }
+            }
         }
     }
 
@@ -137,8 +202,13 @@ struct ChatBar: View {
         return s
     }
 
-    /// Tab fills in the suggestion while the field is focused and empty.
+    /// Tab fills in the suggestion while the field is focused and empty; Esc exits chat focus.
     func handleKey(_ code: UInt16, plain: Bool) -> Bool {
+        if code == 53, focused, plain {
+            focused = false
+            model.clearTextFocus()
+            return true
+        }
         guard code == 48, focused, input.isEmpty, plain, let s = suggestion else { return false }
         input = s
         return true
@@ -175,6 +245,8 @@ struct ChatBar: View {
         let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, !model.agentBusy else { return }
         input = ""
+        focused = false
+        model.clearTextFocus()
         Task { await AgentRunner.submit(t, model: model) }
     }
 }

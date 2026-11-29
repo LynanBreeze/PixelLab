@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 enum AgentRunner {
     nonisolated(unsafe) static let keys: [(String, WritableKeyPath<Params, Double>, ClosedRange<Double>)] = [
+        ("hdrHeadroom", \.hdrHeadroom, 0...4),
         ("exposure", \.exposure, -5...5), ("contrast", \.contrast, -1...1), ("boost", \.boost, 0...1),
         ("highlights", \.highlights, -1...1), ("shadows", \.shadows, -1...1),
         ("whites", \.whites, -1...1), ("blacks", \.blacks, -1...1),
@@ -36,17 +37,19 @@ enum AgentRunner {
             return
         }
         for i in model.selectedItems { await RenderService.shared.ensureDefaults(i) }
+        let initialTargets = model.selectedItems.map { ChatTarget(id: $0.id, name: $0.name) }
         do {
             let raw = try await Agent.send(userText: context(model) + (Loc.isChinese ? "" : "\n\n(The app UI is in English: write `reply` in English.)") + "\n\n用户: " + trimmed, settings: settings)
             guard let obj = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] else {
                 throw NSError(domain: "Agent", code: 3, userInfo: [NSLocalizedDescriptionKey: L("回复不是 JSON")])
             }
             let actions = obj["actions"] as? [[String: Any]] ?? []
-            let notes = await apply(actions, model: model)
+            let (notes, actionTargets) = await applyWithTargets(actions, model: model)
             let reply = (obj["reply"] as? String ?? "") + (notes.isEmpty ? "" : "\n" + notes.joined(separator: "\n"))
-            model.chat.append(ChatMessage(role: "assistant", text: reply.isEmpty ? L("好了") : reply))
+            let replyTargets = actionTargets.isEmpty ? initialTargets : actionTargets
+            model.chat.append(ChatMessage(role: "assistant", text: reply.isEmpty ? L("好了") : reply, targets: replyTargets))
         } catch {
-            model.chat.append(ChatMessage(role: "assistant", text: "⚠️ \(error.localizedDescription)"))
+            model.chat.append(ChatMessage(role: "assistant", text: "⚠️ \(error.localizedDescription)", targets: initialTargets))
         }
     }
 
@@ -83,8 +86,10 @@ enum AgentRunner {
             let mean = zip(h.l.indices, h.l).reduce(0.0) { $0 + Double($1.0) / Double(h.l.count - 1) * Double($1.1) } / Double(n)
             let lo = Double(h.l.prefix(2).reduce(0, +)) / Double(n), hi = Double(h.l.suffix(2).reduce(0, +)) / Double(n)
             s += " luma_mean=\(f(mean)) clipped_black=\(f(lo * 100, 1))% clipped_white=\(f(hi * 100, 1))%"
+            if h.peakHeadroomEV > 0 { s += " hdr_peak_ev=+\(f(h.peakHeadroomEV, 1))" }
+            if p.hdr && h.hdrPixelRatio > 0 { s += " hdr_pixels=\(f(h.hdrPixelRatio * 100, 1))%" }
         }
-        s += "\n" + keys.map { "\($0.0)=\(f(p[keyPath: $0.1]))" }.joined(separator: " ")
+        s += "\nhdr=\(p.hdr) " + keys.map { "\($0.0)=\(f(p[keyPath: $0.1]))" }.joined(separator: " ")
         s += " quarterTurns=\(p.quarterTurns) flipH=\(p.flipH) lensCorrection=\(p.lensCorrection)"
         s += "\nstyle=\(p.style) amount=\(f(p.styleAmount)) aspect=\(p.aspect) crop=[\(f(p.crop.minX)),\(f(p.crop.minY)),\(f(p.crop.width)),\(f(p.crop.height))]"
         if !p.guides.isEmpty { s += " perspectiveGuides=\(p.guides.count)" }
@@ -121,20 +126,25 @@ enum AgentRunner {
         return nil
     }
 
-    static func points(_ v: Any?) -> [CurvePoint]? {
+    static func points(_ v: Any?, maxVal: Double = 1.0) -> [CurvePoint]? {
         guard let arr = v as? [Any] else { return nil }
         var pts: [CurvePoint] = arr.compactMap { e in
             if let p = e as? [Any], p.count == 2, let x = num(p[0]), let y = num(p[1]) {
-                return CurvePoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+                return CurvePoint(x: min(maxVal, max(0, x)), y: min(maxVal, max(0, y)))
             }
             if let d = e as? [String: Any], let x = num(d["x"]), let y = num(d["y"]) {
-                return CurvePoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+                return CurvePoint(x: min(maxVal, max(0, x)), y: min(maxVal, max(0, y)))
             }
             return nil
         }.sorted { $0.x < $1.x }
         guard pts.count >= 2 else { return nil }
         if pts.first!.x > 0 { pts.insert(CurvePoint(x: 0, y: 0), at: 0) }
         if pts.last!.x < 1 { pts.append(CurvePoint(x: 1, y: 1)) }
+        if pts.count == 2,
+           abs(pts[0].x) < 1e-4, abs(pts[0].y) < 1e-4,
+           abs(pts[1].x - Grading.hdrMaxCurve) < 1e-4, abs(pts[1].y - Grading.hdrMaxCurve) < 1e-4 {
+            return CurvePoint.identity
+        }
         return pts
     }
 
@@ -152,11 +162,24 @@ enum AgentRunner {
 
     /// Returns notes for things that didn't work, appended to the reply.
     static func apply(_ actions: [[String: Any]], model: AppModel) async -> [String] {
-        guard !actions.isEmpty else { return [] }
+        await applyWithTargets(actions, model: model).notes
+    }
+
+    /// Applies `actions`, returning any warning notes and the ordered list of target photos acted on.
+    static func applyWithTargets(_ actions: [[String: Any]], model: AppModel) async -> (notes: [String], targets: [ChatTarget]) {
+        guard !actions.isEmpty else { return ([], []) }
         model.checkpoint()
         var notes: [String] = []
         var touched = Set<UUID>()
+        var affectedOrder: [UUID] = []
+        var affectedSet = Set<UUID>()
+        func record(_ items: [ImageItem]) {
+            for i in items where affectedSet.insert(i.id).inserted {
+                affectedOrder.append(i.id)
+            }
+        }
         func edit(_ items: [ImageItem], _ f: (ImageItem, inout Params) -> Void) {
+            record(items)
             for i in items {
                 var p = i.params
                 f(i, &p)
@@ -179,6 +202,7 @@ enum AgentRunner {
                         let t = Int(v.rounded())
                         if t != p.quarterTurns { p.quarterTurns = t; p.crop = CGRect(x: 0, y: 0, width: 1, height: 1) }
                     }
+                    if let v = a["hdr"] as? Bool { p.hdr = v }
                     if let v = a["flipH"] as? Bool { p.flipH = v }
                     if let v = a["lensCorrection"] as? Bool { p.lensCorrection = v }
                 }
@@ -188,10 +212,16 @@ enum AgentRunner {
                     if let v = num(a["amount"]) { Look.setAmount(v, &p) }
                 }
             case "curve":
-                guard let c = channels.firstIndex(of: a["channel"] as? String ?? "rgb"), let pts = points(a["points"]) else {
+                guard let c = channels.firstIndex(of: a["channel"] as? String ?? "rgb"),
+                      points(a["points"], maxVal: Grading.hdrMaxCurve) != nil else {
                     notes.append(L("（曲线参数无效，已跳过）")); continue
                 }
-                edit(targets(a, model)) { _, p in p.grade.curves[c] = pts }
+                edit(targets(a, model)) { _, p in
+                    let maxVal = p.hdr ? Grading.hdrMaxCurve : 1.0
+                    if let pts = points(a["points"], maxVal: maxVal) {
+                        p.grade.curves[c] = pts
+                    }
+                }
             case "levels":
                 guard let c = channels.firstIndex(of: a["channel"] as? String ?? "rgb") else { continue }
                 edit(targets(a, model)) { _, p in
@@ -226,6 +256,7 @@ enum AgentRunner {
             case "autoLevel":
                 var found = 0
                 let items = targets(a, model)
+                record(items)
                 for i in items {
                     if let ang = await Renderer.shared.detectHorizon(url: i.url, params: i.params) {
                         i.params.straighten = ang; touched.insert(i.id); found += 1
@@ -252,17 +283,23 @@ enum AgentRunner {
                 }
             case "rating":
                 if let v = num(a["stars"]) {
-                    for i in targets(a, model) {
+                    let items = targets(a, model)
+                    record(items)
+                    for i in items {
                         i.rating = min(5, max(0, Int(v.rounded())))
                         RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
                     }
                 }
             case "flag":
                 let fl: Flag = ["pick": .pick, "reject": .reject][a["flag"] as? String ?? ""] ?? .none
-                model.setFlag(fl, for: targets(a, model))
+                let items = targets(a, model)
+                record(items)
+                model.setFlag(fl, for: items)
             case "label":
                 let l = ColorLabel.allCases.first { $0.key == (a["label"] as? String ?? "").lowercased() } ?? .none
-                for i in targets(a, model) {
+                let items = targets(a, model)
+                record(items)
+                for i in items {
                     i.label = l
                     RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
                 }
@@ -275,6 +312,7 @@ enum AgentRunner {
                 } else {
                     pick = model.images
                 }
+                record(pick)
                 model.selection = Set(pick.map(\.id))
                 for i in pick { await RenderService.shared.ensureDefaults(i) }
                 if pick.isEmpty { notes.append(L("（没有符合条件的照片）")) }
@@ -288,6 +326,7 @@ enum AgentRunner {
                 if let v = a["scopes"] as? Bool { model.showScopes = v }
                 if let v = a["info"] as? Bool { model.showInfo = v }
                 if let v = a["compare"] as? Bool { model.compareOn = v }
+                if let v = a["sdrProof"] as? Bool { model.setSDRProof(v) }
             case "export":
                 model.exportRequested = true
             default:
@@ -297,7 +336,9 @@ enum AgentRunner {
         let changed = model.images.filter { touched.contains($0.id) }
         changed.forEach { $0.suggestion = nil }
         RenderService.shared.render(changed)
-        return notes
+        let byID = Dictionary(uniqueKeysWithValues: model.images.map { ($0.id, $0) })
+        let resolved = affectedOrder.compactMap { id in byID[id].map { ChatTarget(id: $0.id, name: $0.name) } }
+        return (notes, resolved)
     }
 
     static func matches(_ i: ImageItem, _ filter: String) -> Bool {
@@ -318,7 +359,9 @@ enum AgentRunner {
     static func reset(_ p: inout Params, _ what: String, _ d: Params) {
         func copy(_ ks: [WritableKeyPath<Params, Double>]) { for k in ks { p[keyPath: k] = d[keyPath: k] } }
         switch what {
-        case "tone": copy([\.exposure, \.contrast, \.boost, \.highlights, \.shadows, \.whites, \.blacks])
+        case "tone":
+            p.hdr = d.hdr; p.hdrHeadroom = d.hdrHeadroom
+            copy([\.exposure, \.contrast, \.boost, \.highlights, \.shadows, \.whites, \.blacks])
         case "color":
             copy([\.temperature, \.tint, \.saturation, \.vibrance])
             p.grade.selective = ColorGrade().selective

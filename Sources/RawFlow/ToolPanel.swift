@@ -59,11 +59,30 @@ struct ToolPanel: View {
                 }
                 Toggle(L("HDR"), isOn: Binding(
                     get: { model.primarySelection?.params.hdr ?? false },
-                    set: { value in model.mutate { $0.hdr = value } }
+                    set: { value in
+                        model.mutate {
+                            $0.hdr = value
+                            if value && $0.hdrHeadroom <= 0 { $0.hdrHeadroom = 2.0 }
+                        }
+                        if !value { model.setSDRProof(false) }
+                    }
                 ))
                 .toggleStyle(.switch)
                 if model.primarySelection?.params.hdr == true {
-                    SliderRow(L("高光余量"), \.hdrHeadroom, 0...2, fmt: "%.2f", centered: false)
+                    SliderRow(L("高光余量"), \.hdrHeadroom, 0...4, unit: " EV", fmt: "+%.1f", centered: false)
+                    Toggle(L("SDR 兼容预览"), isOn: Binding(
+                        get: { model.sdrProof },
+                        set: { model.setSDRProof($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    Text(model.sdrProof
+                         ? L("正在显示被系统色调映射压缩为 SDR 后的效果（如 iOS 低电量模式或不支持 HDR 的应用）。")
+                         : (model.displayPotentialEV > 0.05
+                            ? L("显示器支持 +%.1f EV · 开启「SDR 兼容预览」可检查非 HDR 环境显示效果", model.displayPotentialEV)
+                            : L("当前为 SDR 显示器 · 可结合示波器调色，或开启「SDR 兼容预览」检查压缩效果")))
+                        .font(.caption)
+                        .foregroundStyle(model.sdrProof ? Color.cyan : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 SliderRow(L("曝光"), \.exposure, -5...5, unit: " EV", fmt: "%+.2f")
                 SliderRow(L("对比度"), \.contrast, -1...1)

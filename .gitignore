@@ -8,5 +8,6 @@ Resources/agent.sealed
 # Screenshots taken while developing.
 *.png
 !Icon/**/*.png
+!docs/screenshots/*.png
 shot.*
 dist-public/

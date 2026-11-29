@@ -22,7 +22,22 @@ actor Renderer {
     static let shared = Renderer()
     static let previewLongEdge: CGFloat = 2400
 
-    private let ctx = CIContext(options: [.cacheIntermediates: true])
+    private let ctx: CIContext = {
+        let opts: [CIContextOption: Any] = [
+            .workingColorSpace: HDRPipeline.workingSpace,
+            .workingFormat: CIFormat.RGBAh,
+            .cacheIntermediates: true,
+        ]
+        if let dev = HDRPipeline.device {
+            return CIContext(mtlDevice: dev, options: opts)
+        }
+        return CIContext(options: opts)
+    }()
+    private static let sdrDownscaleCtx = CIContext(options: [
+        .workingColorSpace: HDRPipeline.workingSpace,
+        .workingFormat: CIFormat.RGBAh,
+        .cacheIntermediates: false,
+    ])
     private var filters: [URL: CIRAWFilter] = [:]
     private var order: [URL] = []
     private let maxCached = 10
@@ -57,13 +72,19 @@ actor Renderer {
         return f
     }
 
-    func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = []) -> Rendered? {
-        guard let f = previewFilter(url), let img = build(f, params, skip: skip),
-              let cg = ctx.createCGImage(img, from: img.extent,
-                                         format: params.hdr ? .RGBAh : .RGBA8,
-                                         colorSpace: CGColorSpace(name: params.hdr ? CGColorSpace.extendedLinearDisplayP3 : CGColorSpace.displayP3))
+    func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [], sdrProof: Bool = false) -> Rendered? {
+        guard let f = previewFilter(url), let img = build(f, params, skip: skip) else { return nil }
+        if params.hdr && !sdrProof {
+            guard let cg = ctx.createCGImage(img, from: img.extent, format: .RGBAh,
+                                             colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
+            else { return nil }
+            return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
+        }
+        let output = params.hdr ? HDRPipeline.toneMapToSDR(img, ctx: ctx) : img
+        guard let cg = ctx.createCGImage(output, from: output.extent, format: .RGBA8,
+                                         colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
         else { return nil }
-        return Rendered(image: cg, histogram: histogram && !params.hdr ? Self.histogram(cg) : nil)
+        return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: params.hdr) : nil)
     }
 
     /// Small previews of every look on this image: its own edits with the
@@ -78,15 +99,56 @@ actor Renderer {
             guard let img = build(f, p) else { continue }
             let k = 260 / max(img.extent.width, img.extent.height)
             let small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
-            if let cg = ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8, colorSpace: cs) {
+            if p.hdr {
+                if let cg = ctx.createCGImage(small, from: small.extent.integral, format: .RGBAh,
+                                              colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true) {
+                    out[s.id] = cg
+                }
+            } else if let cg = ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8, colorSpace: cs) {
                 out[s.id] = cg
             }
         }
         return Templates(images: out)
     }
 
-    static func histogram(_ cg: CGImage) -> Histogram {
+    static func histogram(_ cg: CGImage, hdr: Bool = false) -> Histogram {
         let w = 320, h = max(1, w * cg.height / max(1, cg.width))
+        if hdr {
+            var px = [Float](repeating: 0, count: w * h * 4)
+            let info = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            let ok = px.withUnsafeMutableBytes { buf -> Bool in
+                guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 32,
+                                        bytesPerRow: w * 16, space: HDRPipeline.workingSpace, bitmapInfo: info)
+                else { return false }
+                c.interpolationQuality = .low
+                c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            let sdrBins = 120, hdrBins = 60, totalBins = sdrBins + hdrBins
+            var r = [Float](repeating: 0, count: totalBins), g = r, b = r, l = r
+            guard ok else { return Histogram(r: r, g: g, b: b, l: l, sdrSplit: Double(sdrBins) / Double(totalBins)) }
+            func bin(_ lin: Float) -> Int {
+                let u = min(Grading.hdrMaxCurve, max(0.0, HDRPipeline.linearToCurve(Double(lin))))
+                return min(totalBins - 1, Int((u / Grading.hdrMaxCurve) * Double(totalBins - 1)))
+            }
+            var maxLin = 1.0
+            var hdrPixels = 0
+            for i in stride(from: 0, to: px.count, by: 4) {
+                let R = px[i], G = px[i + 1], B = px[i + 2]
+                let Y = Float(max(0.0, 0.2289746 * Double(R) + 0.6917385 * Double(G) + 0.0792869 * Double(B)))
+                let mx = Double(max(R, max(G, B)))
+                if mx > 1.0 { hdrPixels += 1 }
+                if mx > maxLin { maxLin = mx }
+                r[bin(R)] += 1; g[bin(G)] += 1; b[bin(B)] += 1; l[bin(Y)] += 1
+            }
+            return Histogram(
+                r: r, g: g, b: b, l: l,
+                sdrSplit: Double(sdrBins) / Double(totalBins),
+                peakHeadroomEV: maxLin > 1.0 ? min(6.0, log2(maxLin)) : 0,
+                hdrPixelRatio: Double(hdrPixels) / Double(max(1, w * h))
+            )
+        }
+
         var px = [UInt8](repeating: 0, count: w * h * 4)
         let bins = 128
         var r = [Float](repeating: 0, count: bins), g = r, b = r, l = r
@@ -115,23 +177,16 @@ actor Renderer {
             l.aspectRatio = 1
             if let r = l.outputImage { img = r.cropped(to: r.extent.integral) }
         }
-        let ciFormat: CIFormat = params.hdr ? .RGBAh : (o.format == .tiff ? .RGBA16 : .RGBA8)
-        let outputSpace = params.hdr ? CGColorSpace.extendedLinearDisplayP3 :
-            (o.colorSpace == .sRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3)
-        guard let cs = CGColorSpace(name: outputSpace),
-              let cg = ctx.createCGImage(img, from: img.extent, format: ciFormat, colorSpace: cs)
-        else { return nil }
 
         let (ext, type): (String, UTType) = switch o.format {
         case .jpeg: ("jpg", .jpeg)
         case .heif: ("heic", .heic)
         case .png: ("png", .png)
         case .tiff: ("tif", .tiff)
+        case .exr: ("exr", .exr)
         }
         let out = folder.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
             .appendingPathExtension(ext)
-        guard let dest = CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
-        else { return nil }
 
         // Carry EXIF/GPS/TIFF metadata over; pixels are already upright.
         var props: [CFString: Any] = [:]
@@ -147,9 +202,495 @@ actor Renderer {
             props[kCGImagePropertyTIFFDictionary] = tiff
         }
         props[kCGImagePropertyOrientation] = 1
-        if o.format.lossy { props[kCGImageDestinationLossyCompressionQuality] = o.quality }
+        let ciMeta = Dictionary(uniqueKeysWithValues: props.map { ($0.key as String, $0.value) })
+
+        let wantsHDR = params.hdr && o.hdrMode != .sdr
+        if wantsHDR {
+            let hdrImg = (ctx.calculateHDRStats(for: img) ?? img).settingProperties(ciMeta)
+            let pqName: CFString = o.colorSpace == .rec2020 ? CGColorSpace.itur_2100_PQ : CGColorSpace.displayP3_PQ
+
+            switch o.format {
+            case .jpeg:
+                return writeDualGainMap(hdrImg: hdrImg, to: out, type: .jpeg,
+                                        colorSpace: o.colorSpace, quality: o.quality, baseProps: props)
+
+            case .heif:
+                if o.hdrMode == .gainMap {
+                    return writeDualGainMap(hdrImg: hdrImg, to: out, type: .heic,
+                                            colorSpace: o.colorSpace, quality: o.quality, baseProps: props)
+                } else {
+                    guard let pqCS = CGColorSpace(name: pqName) else { return nil }
+                    let repOpts: [CIImageRepresentationOption: Any] = [
+                        CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): o.quality,
+                    ]
+                    do {
+                        try ctx.writeHEIF10Representation(of: hdrImg, to: out, colorSpace: pqCS, options: repOpts)
+                        return out
+                    } catch { return nil }
+                }
+
+            case .png:
+                guard let pqCS = CGColorSpace(name: pqName),
+                      let cg = ctx.createCGImage(hdrImg, from: hdrImg.extent, format: .RGBA16, colorSpace: pqCS, deferred: false, calculateHDRStats: true),
+                      let dest = CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
+                else { return nil }
+                CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+                return CGImageDestinationFinalize(dest) ? out : nil
+
+            case .tiff:
+                let linName = o.colorSpace == .rec2020 ? CGColorSpace.extendedLinearITUR_2020 : CGColorSpace.extendedLinearDisplayP3
+                guard let linCS = CGColorSpace(name: linName),
+                      let cg = ctx.createCGImage(hdrImg, from: hdrImg.extent, format: .RGBAh, colorSpace: linCS, deferred: false, calculateHDRStats: true),
+                      let dest = CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
+                else { return nil }
+                CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+                return CGImageDestinationFinalize(dest) ? out : nil
+
+            case .exr:
+                do {
+                    try ctx.writeOpenEXRRepresentation(of: hdrImg, to: out, options: [:])
+                    return out
+                } catch { return nil }
+            }
+        }
+
+        // SDR export (or HDR photo tone-mapped to SDR)
+        let sdrImg = params.hdr ? HDRPipeline.toneMapToSDR(img, ctx: ctx) : img
+        if o.format == .exr {
+            do {
+                try ctx.writeOpenEXRRepresentation(of: sdrImg.settingProperties(ciMeta), to: out, options: [:])
+                return out
+            } catch { return nil }
+        }
+        let sdrSpace: CFString = switch o.colorSpace {
+        case .sRGB: CGColorSpace.sRGB
+        case .p3: CGColorSpace.displayP3
+        case .rec2020: CGColorSpace.itur_2020_sRGBGamma
+        }
+        let opaqueSDR = o.format.lossy ? sdrImg.settingAlphaOne(in: sdrImg.extent) : sdrImg
+        let ciFormat: CIFormat = o.format == .tiff ? .RGBA16 : (o.format.lossy ? .RGBX8 : .RGBA8)
+        guard let cs = CGColorSpace(name: sdrSpace),
+              let cg = ctx.createCGImage(opaqueSDR, from: opaqueSDR.extent, format: ciFormat, colorSpace: cs),
+              let dest = CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
+        else { return nil }
+        if o.format.lossy {
+            props[kCGImageDestinationLossyCompressionQuality] = o.quality
+            props[kCGImageDestinationEmbedThumbnail] = true
+        }
         CGImageDestinationAddImage(dest, cg, props as CFDictionary)
         return CGImageDestinationFinalize(dest) ? out : nil
+    }
+
+    /// Writes an 8-bit SDR base image (matching `SDR 兼容预览` tone mapping) plus BOTH
+    /// ISO 21496-1 (`ISOGainMap`) and Apple/Ultra HDR (`HDRGainMap` + `GContainer` / `hdrgm`)
+    /// metadata for cross-device compatibility across Apple Photos, Xiaomi/Android, and WeChat.
+    private func writeDualGainMap(hdrImg: CIImage, to out: URL, type: UTType,
+                                  colorSpace: ExportColorSpace, quality: Double,
+                                  baseProps: [CFString: Any]) -> URL? {
+        let hdrOpaque = hdrImg.settingAlphaOne(in: hdrImg.extent)
+        let sdrBaseCI = HDRPipeline.toneMapToSDR(hdrOpaque, ctx: ctx).settingAlphaOne(in: hdrOpaque.extent)
+        let baseCSName = colorSpace == .sRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3
+        guard let baseCS = CGColorSpace(name: baseCSName) else { return nil }
+
+        let qualityOpt = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        guard let tmpHEIF = ctx.heifRepresentation(of: sdrBaseCI, format: .RGBX8, colorSpace: baseCS, options: [
+            qualityOpt: max(0.90, quality),
+            .hdrImage: hdrOpaque,
+            .hdrGainMapAsRGB: false,
+        ]),
+              let tmpSrc = CGImageSourceCreateWithData(tmpHEIF as CFData, nil),
+              let baseSDR = CGImageSourceCreateImageAtIndex(tmpSrc, 0, nil),
+              let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(tmpSrc, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any]
+        else { return nil }
+
+        let fallbackStops = max(0.1, log2(Double(max(1.05, hdrImg.contentHeadroom))))
+        let isoMeta: CGImageMetadata? = isoAux[kCGImageAuxiliaryDataInfoMetadata].flatMap { obj in
+            let ref = obj as CFTypeRef
+            return CFGetTypeID(ref) == CGImageMetadataGetTypeID() ? (ref as! CGImageMetadata) : nil
+        }
+        let isoXMP: String = {
+            guard let isoMeta,
+                  let data = CGImageMetadataCreateXMPData(isoMeta, nil) as Data?,
+                  let s = String(data: data, encoding: .utf8)
+            else { return "" }
+            return s
+        }()
+
+        let altHeadroom = Self.xmlTag("HDRToneMap:AlternateHeadroom", in: isoXMP) ?? String(format: "%.6f", fallbackStops)
+        let gmMin = Self.xmlTag("HDRToneMap:GainMapMin", in: isoXMP) ?? "0.000000"
+        let gmMax = Self.xmlTag("HDRToneMap:GainMapMax", in: isoXMP) ?? altHeadroom
+        let gamma = Self.xmlTag("HDRToneMap:Gamma", in: isoXMP) ?? "1.000000"
+        let baseOff = Self.xmlTag("HDRToneMap:BaseOffset", in: isoXMP) ?? "0.015625"
+        let altOff = Self.xmlTag("HDRToneMap:AlternateOffset", in: isoXMP) ?? "0.015625"
+        let stops = max(0.05, Double(altHeadroom) ?? fallbackStops)
+        let capMax = String(format: "%.6f", stops)
+        let appleHeadroomLinear = String(format: "%.6f", exp2(stops))
+
+        let appleMeta = CGImageMetadataCreateMutable()
+        CGImageMetadataRegisterNamespaceForPrefix(appleMeta, "http://ns.apple.com/HDRGainMap/1.0/" as CFString, "HDRGainMap" as CFString, nil)
+        CGImageMetadataRegisterNamespaceForPrefix(appleMeta, "http://ns.adobe.com/hdr-gain-map/1.0/" as CFString, "hdrgm" as CFString, nil)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "HDRGainMap:HDRGainMapVersion" as CFString, "131072" as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "HDRGainMap:HDRGainMapHeadroom" as CFString, appleHeadroomLinear as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:Version" as CFString, "1.0" as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:BaseRenditionIsHDR" as CFString, "False" as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:HDRCapacityMin" as CFString, "0.0" as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:HDRCapacityMax" as CFString, capMax as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:GainMapMin" as CFString, gmMin as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:GainMapMax" as CFString, gmMax as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:Gamma" as CFString, gamma as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:OffsetSDR" as CFString, baseOff as CFString)
+        CGImageMetadataSetValueWithPath(appleMeta, nil, "hdrgm:OffsetHDR" as CFString, altOff as CFString)
+
+        var appleAux = isoAux
+        appleAux[kCGImageAuxiliaryDataInfoMetadata] = appleMeta
+
+        // Apple legacy MakerApple headroom curve keys (33 & 48)
+        let clampedStops = min(3.0, max(0.1, stops))
+        let maker33: Double
+        let maker48: Double
+        if clampedStops >= 2.303 {
+            maker33 = 1.0; maker48 = max(0.0, (3.0 - clampedStops) / 70.0)
+        } else if clampedStops >= 1.80 {
+            maker33 = 1.0; maker48 = (2.303 - clampedStops) / 0.303
+        } else if clampedStops >= 1.601 {
+            maker33 = 0.0; maker48 = (1.80 - clampedStops) / 20.0
+        } else {
+            maker33 = 0.0; maker48 = min(15.0, (1.601 - clampedStops) / 0.101)
+        }
+
+        var finalProps = baseProps
+        finalProps[kCGImageDestinationLossyCompressionQuality] = quality
+        finalProps[kCGImageDestinationEmbedThumbnail] = true
+        finalProps[kCGImagePropertyMakerAppleDictionary] = ["33": maker33, "48": maker48]
+
+        let rawOut = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(rawOut, type.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, baseSDR, finalProps as CFDictionary)
+        CGImageDestinationAddAuxiliaryDataInfo(dest, kCGImageAuxiliaryDataTypeISOGainMap, isoAux as CFDictionary)
+        CGImageDestinationAddAuxiliaryDataInfo(dest, kCGImageAuxiliaryDataTypeHDRGainMap, appleAux as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+
+        var finalData = rawOut as Data
+        if type == .jpeg,
+           let patched = Self.patchUltraHDRJPEG(finalData,
+                                                gmMin: gmMin, gmMax: gmMax, gamma: gamma,
+                                                baseOff: baseOff, altOff: altOff,
+                                                capMax: capMax, appleHeadroomLinear: appleHeadroomLinear,
+                                                thumbJPEG: Self.makeThumbnailJPEG(baseSDR, colorSpace: baseCS)) {
+            finalData = patched
+        }
+        do {
+            try finalData.write(to: out, options: .atomic)
+            return out
+        } catch {
+            return nil
+        }
+    }
+
+    private static func xmlTag(_ name: String, in xmp: String) -> String? {
+        guard let r1 = xmp.range(of: "<\(name)>"),
+              let r2 = xmp.range(of: "</\(name)>", range: r1.upperBound..<xmp.endIndex)
+        else { return nil }
+        return String(xmp[r1.upperBound..<r2.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func makeAPP1XMP(_ xmp: String) -> [UInt8] {
+        let header = Array("http://ns.adobe.com/xap/1.0/\0".utf8)
+        let body = Array(xmp.utf8)
+        let segLen = 2 + header.count + body.count
+        var out: [UInt8] = [0xFF, 0xE1, UInt8((segLen >> 8) & 0xFF), UInt8(segLen & 0xFF)]
+        out.append(contentsOf: header)
+        out.append(contentsOf: body)
+        return out
+    }
+
+    /// Walks JPEG markers by segment length (skipping embedded EXIF thumbnails) and returns
+    /// the byte index immediately following the image's EOI (`FF D9`) marker.
+    static func findJPEGBoundary(_ b: [UInt8], from start: Int) -> Int? {
+        guard start + 2 <= b.count, b[start] == 0xFF, b[start + 1] == 0xD8 else { return nil }
+        var i = start + 2
+        while i + 1 < b.count {
+            if b[i] != 0xFF { i += 1; continue }
+            while i < b.count && b[i] == 0xFF { i += 1 }
+            if i >= b.count { return nil }
+            let marker = b[i]
+            i += 1
+            if marker == 0xD9 { return i }
+            if marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01 { continue }
+            guard i + 2 <= b.count else { return nil }
+            let segLen = (Int(b[i]) << 8) | Int(b[i + 1])
+            guard segLen >= 2, i + segLen <= b.count else { return nil }
+            if marker == 0xDA {
+                i += segLen
+                while i + 1 < b.count {
+                    if b[i] == 0xFF {
+                        let next = b[i + 1]
+                        if next == 0x00 || (next >= 0xD0 && next <= 0xD7) { i += 2; continue }
+                        if next == 0xFF { i += 1; continue }
+                        if next == 0xD9 { return i + 2 }
+                    }
+                    i += 1
+                }
+                return nil
+            }
+            i += segLen
+        }
+        return nil
+    }
+
+    private static func makeThumbnailJPEG(_ cg: CGImage, colorSpace: CGColorSpace) -> [UInt8]? {
+        let w = max(1, cg.width), h = max(1, cg.height)
+        let k = min(1.0, 240.0 / Double(max(w, h)))
+        let tw = max(1, Int((Double(w) * k).rounded()))
+        let th = max(1, Int((Double(h) * k).rounded()))
+        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: colorSpace, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        guard let thumbCG = ctx.makeImage() else { return nil }
+        let thumbData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(thumbData, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, thumbCG, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return [UInt8](thumbData as Data)
+    }
+
+    private static func injectExifThumbnailIfMissing(_ exifSeg: [UInt8], thumbJPEG: [UInt8]) -> [UInt8]? {
+        let exifSig: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]
+        guard exifSeg.count >= 18,
+              exifSeg[0] == 0xFF, exifSeg[1] == 0xE1,
+              Array(exifSeg[4..<10]) == exifSig
+        else { return nil }
+
+        var seg = exifSeg
+        let tiff = 10
+        let le = (seg[tiff] == 0x49 && seg[tiff + 1] == 0x49)
+        func r16(_ o: Int) -> Int { le ? (Int(seg[o]) | (Int(seg[o + 1]) << 8)) : ((Int(seg[o]) << 8) | Int(seg[o + 1])) }
+        func r32(_ o: Int) -> Int {
+            le ? (Int(seg[o]) | (Int(seg[o + 1]) << 8) | (Int(seg[o + 2]) << 16) | (Int(seg[o + 3]) << 24))
+               : ((Int(seg[o]) << 24) | (Int(seg[o + 1]) << 16) | (Int(seg[o + 2]) << 8) | Int(seg[o + 3]))
+        }
+        func u16Bytes(_ v: UInt16) -> [UInt8] {
+            le ? [UInt8(v & 0xFF), UInt8(v >> 8)] : [UInt8(v >> 8), UInt8(v & 0xFF)]
+        }
+        func u32Bytes(_ v: UInt32) -> [UInt8] {
+            le ? [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
+               : [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+
+        let ifd0 = tiff + r32(tiff + 4)
+        guard ifd0 >= tiff, ifd0 + 2 <= seg.count else { return nil }
+        let cnt0 = r16(ifd0)
+        let nextIFDPos = ifd0 + 2 + cnt0 * 12
+        guard nextIFDPos + 4 <= seg.count else { return nil }
+        if r32(nextIFDPos) != 0 { return nil }
+
+        if seg.count % 2 == 1 { seg.append(0) }
+        let ifd1Rel = UInt32(seg.count - tiff)
+        let thumbRel = ifd1Rel + 42
+
+        let relBytes = u32Bytes(ifd1Rel)
+        for k in 0..<4 { seg[nextIFDPos + k] = relBytes[k] }
+
+        seg.append(contentsOf: u16Bytes(3))
+        // Compression = 6 (JPEG), left-aligned SHORT in 4-byte TIFF field
+        seg.append(contentsOf: u16Bytes(0x0103))
+        seg.append(contentsOf: u16Bytes(3))
+        seg.append(contentsOf: u32Bytes(1))
+        seg.append(contentsOf: u16Bytes(6))
+        seg.append(contentsOf: [0, 0])
+        // JPEGInterchangeFormat
+        seg.append(contentsOf: u16Bytes(0x0201))
+        seg.append(contentsOf: u16Bytes(4))
+        seg.append(contentsOf: u32Bytes(1))
+        seg.append(contentsOf: u32Bytes(thumbRel))
+        // JPEGInterchangeFormatLength
+        seg.append(contentsOf: u16Bytes(0x0202))
+        seg.append(contentsOf: u16Bytes(4))
+        seg.append(contentsOf: u32Bytes(1))
+        seg.append(contentsOf: u32Bytes(UInt32(thumbJPEG.count)))
+        seg.append(contentsOf: u32Bytes(0))
+        seg.append(contentsOf: thumbJPEG)
+
+        let newSegLen = seg.count - 2
+        guard newSegLen <= 65535 else { return nil }
+        seg[2] = UInt8((newSegLen >> 8) & 0xFF)
+        seg[3] = UInt8(newSegLen & 0xFF)
+        return seg
+    }
+
+    /// Injects Google/Android Ultra HDR `GContainer` APP1 XMP into the primary JPEG,
+    /// `hdrgm` attribute XMP + Apple `HDRGainMap` into the secondary gain-map JPEG,
+    /// ensures an EXIF IFD1 thumbnail exists, and synchronizes `APP2 MPF` `MPEntry` lengths and offset.
+    static func patchUltraHDRJPEG(
+        _ raw: Data,
+        gmMin: String, gmMax: String, gamma: String,
+        baseOff: String, altOff: String, capMax: String, appleHeadroomLinear: String,
+        thumbJPEG: [UInt8]? = nil
+    ) -> Data? {
+        let b = [UInt8](raw)
+        guard let primaryEnd = findJPEGBoundary(b, from: 0),
+              primaryEnd < b.count,
+              let secondaryEnd = findJPEGBoundary(b, from: primaryEnd)
+        else { return nil }
+
+        let xapSig = Array("http://ns.adobe.com/xap/1.0/\0".utf8)
+        let mpfSig: [UInt8] = [0x4D, 0x50, 0x46, 0x00]
+
+        let secXMP = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 6.0.0">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about=""
+            xmlns:apdi="http://ns.apple.com/pixeldatainfo/1.0/"
+            xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/"
+            xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
+            hdrgm:Version="1.0"
+            hdrgm:BaseRenditionIsHDR="False"
+            hdrgm:HDRCapacityMin="0.0"
+            hdrgm:HDRCapacityMax="\(capMax)"
+            hdrgm:GainMapMin="\(gmMin)"
+            hdrgm:GainMapMax="\(gmMax)"
+            hdrgm:Gamma="\(gamma)"
+            hdrgm:OffsetSDR="\(baseOff)"
+            hdrgm:OffsetHDR="\(altOff)">
+           <apdi:AuxiliaryImageType>urn:com:apple:photo:2020:aux:hdrgainmap</apdi:AuxiliaryImageType>
+           <apdi:NativeFormat>1278226488</apdi:NativeFormat>
+           <apdi:StoredFormat>1278226488</apdi:StoredFormat>
+           <HDRGainMap:HDRGainMapVersion>131072</HDRGainMap:HDRGainMapVersion>
+           <HDRGainMap:HDRGainMapHeadroom>\(appleHeadroomLinear)</HDRGainMap:HDRGainMapHeadroom>
+          </rdf:Description>
+         </rdf:RDF>
+        </x:xmpmeta>
+        """
+        let secAPP1 = makeAPP1XMP(secXMP)
+        var newSec: [UInt8] = [0xFF, 0xD8]
+        var insertedSecXMP = false
+        var si = primaryEnd + 2
+        while si + 1 < secondaryEnd {
+            guard b[si] == 0xFF else { break }
+            let marker = b[si + 1]
+            if marker == 0xDA {
+                if !insertedSecXMP { newSec.append(contentsOf: secAPP1); insertedSecXMP = true }
+                newSec.append(contentsOf: b[si..<secondaryEnd])
+                break
+            }
+            guard si + 4 <= secondaryEnd else { break }
+            let segLen = (Int(b[si + 2]) << 8) | Int(b[si + 3])
+            let segEnd = si + 2 + segLen
+            guard segLen >= 2, segEnd <= secondaryEnd else { break }
+            let payloadStart = si + 4
+            if marker == 0xE1,
+               payloadStart + xapSig.count <= segEnd,
+               Array(b[payloadStart..<(payloadStart + xapSig.count)]) == xapSig {
+                if !insertedSecXMP { newSec.append(contentsOf: secAPP1); insertedSecXMP = true }
+            } else {
+                newSec.append(contentsOf: b[si..<segEnd])
+            }
+            si = segEnd
+        }
+        guard insertedSecXMP else { return nil }
+
+        let priXMP = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 6.0.0">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about=""
+            xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
+            xmlns:Container="http://ns.google.com/photos/1.0/container/"
+            xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+            hdrgm:Version="1.0">
+           <Container:Directory>
+            <rdf:Seq>
+             <rdf:li rdf:parseType="Resource">
+              <Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg"/>
+             </rdf:li>
+             <rdf:li rdf:parseType="Resource">
+              <Container:Item Item:Semantic="GainMap" Item:Mime="image/jpeg" Item:Length="\(newSec.count)"/>
+             </rdf:li>
+            </rdf:Seq>
+           </Container:Directory>
+          </rdf:Description>
+         </rdf:RDF>
+        </x:xmpmeta>
+        """
+        let priAPP1 = makeAPP1XMP(priXMP)
+        var newPri: [UInt8] = [0xFF, 0xD8]
+        var insertedPriXMP = false
+        var mpfTiffOffset: Int?
+        var pi = 2
+        while pi + 1 < primaryEnd {
+            guard b[pi] == 0xFF else { break }
+            let marker = b[pi + 1]
+            if marker == 0xDA {
+                if !insertedPriXMP { newPri.append(contentsOf: priAPP1); insertedPriXMP = true }
+                newPri.append(contentsOf: b[pi..<primaryEnd])
+                break
+            }
+            guard pi + 4 <= primaryEnd else { break }
+            let segLen = (Int(b[pi + 2]) << 8) | Int(b[pi + 3])
+            let segEnd = pi + 2 + segLen
+            guard segLen >= 2, segEnd <= primaryEnd else { break }
+            let payloadStart = pi + 4
+            if marker == 0xE1,
+               payloadStart + xapSig.count <= segEnd,
+               Array(b[payloadStart..<(payloadStart + xapSig.count)]) == xapSig {
+                if !insertedPriXMP { newPri.append(contentsOf: priAPP1); insertedPriXMP = true }
+            } else if marker == 0xE1,
+                      let thumbJPEG,
+                      let patchedExif = injectExifThumbnailIfMissing(Array(b[pi..<segEnd]), thumbJPEG: thumbJPEG) {
+                newPri.append(contentsOf: patchedExif)
+            } else {
+                if marker == 0xE2,
+                   payloadStart + 4 <= segEnd,
+                   Array(b[payloadStart..<(payloadStart + 4)]) == mpfSig {
+                    if !insertedPriXMP { newPri.append(contentsOf: priAPP1); insertedPriXMP = true }
+                    mpfTiffOffset = newPri.count + 8 // FF E2 lenH lenL M P F \0
+                }
+                newPri.append(contentsOf: b[pi..<segEnd])
+            }
+            pi = segEnd
+        }
+
+        if let tiff = mpfTiffOffset, tiff + 8 <= newPri.count {
+            let le = (newPri[tiff] == 0x49 && newPri[tiff + 1] == 0x49)
+            func r16(_ o: Int) -> Int {
+                le ? (Int(newPri[o]) | (Int(newPri[o + 1]) << 8)) : ((Int(newPri[o]) << 8) | Int(newPri[o + 1]))
+            }
+            func r32(_ o: Int) -> Int {
+                le ? (Int(newPri[o]) | (Int(newPri[o + 1]) << 8) | (Int(newPri[o + 2]) << 16) | (Int(newPri[o + 3]) << 24))
+                   : ((Int(newPri[o]) << 24) | (Int(newPri[o + 1]) << 16) | (Int(newPri[o + 2]) << 8) | Int(newPri[o + 3]))
+            }
+            func w32(_ o: Int, _ val: UInt32) {
+                if le {
+                    newPri[o] = UInt8(val & 0xFF); newPri[o + 1] = UInt8((val >> 8) & 0xFF)
+                    newPri[o + 2] = UInt8((val >> 16) & 0xFF); newPri[o + 3] = UInt8((val >> 24) & 0xFF)
+                } else {
+                    newPri[o] = UInt8((val >> 24) & 0xFF); newPri[o + 1] = UInt8((val >> 16) & 0xFF)
+                    newPri[o + 2] = UInt8((val >> 8) & 0xFF); newPri[o + 3] = UInt8(val & 0xFF)
+                }
+            }
+            let ifdOff = tiff + r32(tiff + 4)
+            if ifdOff + 2 <= newPri.count {
+                let cnt = r16(ifdOff)
+                for e in 0..<cnt {
+                    let eo = ifdOff + 2 + e * 12
+                    guard eo + 12 <= newPri.count else { break }
+                    if r16(eo) == 0xB002 && r32(eo + 4) >= 32 {
+                        let mpOff = tiff + r32(eo + 8)
+                        if mpOff + 32 <= newPri.count {
+                            w32(mpOff + 4, UInt32(newPri.count))
+                            w32(mpOff + 20, UInt32(newSec.count))
+                            w32(mpOff + 24, UInt32(newPri.count - tiff))
+                        }
+                    }
+                }
+            }
+        }
+
+        var out = Data(capacity: newPri.count + newSec.count)
+        out.append(contentsOf: newPri)
+        out.append(contentsOf: newSec)
+        return out
     }
 
     /// Edited thumbnail from a small decode, not kept in the preview cache.
@@ -159,23 +700,47 @@ actor Renderer {
         f.scaleFactor = Float(min(1, 600 / long))
         guard let img = build(f, params) else { return nil }
         let k = min(1, 400 / max(img.extent.width, img.extent.height, 1))
-        let small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        var small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        if params.hdr { small = HDRPipeline.toneMapToSDR(small, ctx: ctx) }
         return ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8,
                                  colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
     }
 
     static func downscale(_ cg: CGImage, maxEdge: Int) -> CGImage? {
+        let isExtended = cg.bitsPerComponent > 8
+            || (cg.colorSpace.map { CGColorSpaceUsesExtendedRange($0) || $0.isHDR() } ?? false)
+            || cg.contentHeadroom > 1.01
+        if isExtended {
+            let k = min(1, CGFloat(maxEdge) / CGFloat(max(cg.width, cg.height, 1)))
+            let ci = CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: k, y: k))
+            let mapped = HDRPipeline.toneMapToSDR(ci, ctx: sdrDownscaleCtx)
+            return sdrDownscaleCtx.createCGImage(mapped, from: mapped.extent.integral, format: .RGBA8,
+                                                 colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+        }
         let k = min(1, Double(maxEdge) / Double(max(cg.width, cg.height)))
         let w = max(1, Int(Double(cg.width) * k)), h = max(1, Int(Double(cg.height) * k))
+        let space = cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3)!
         guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3)!,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         c.interpolationQuality = .high
         c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         return c.makeImage()
     }
 
-    static func thumbnail(_ url: URL, maxEdge: Int) -> Rendered? {
+    /// Fast embedded JPEG thumbnail from the RAW/image file without invoking RawCamera.
+    static func embeddedThumbnail(_ url: URL, maxEdge: Int) -> Rendered? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return Rendered(image: cg)
+    }
+
+    /// Actor-serialized fallback when a file lacks an embedded JPEG thumbnail, avoiding concurrent RawCamera calls.
+    func fallbackThumbnail(url: URL, maxEdge: Int) -> Rendered? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -213,7 +778,10 @@ actor Renderer {
 
     func build(_ f: CIRAWFilter, _ p: Params, skip: RenderSkip = []) -> CIImage? {
         f.exposure = Float(p.exposure)
-        f.extendedDynamicRangeAmount = p.hdr ? Float(min(2, max(0, p.hdrHeadroom))) : 0
+        f.extendedDynamicRangeAmount = p.hdr
+            ? Float(min(2.0, max(0.0, p.hdrHeadroom > 0 ? 0.6 + p.hdrHeadroom * 0.45 : 0)))
+            : 0
+        if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
         f.neutralTemperature = Float(p.temperature)
         f.neutralTint = Float(p.tint)
         f.boostAmount = Float(p.boost)
@@ -226,42 +794,48 @@ actor Renderer {
         if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = p.lensCorrection }
         guard var img = f.outputImage else { return nil }
 
-        // Tone
-        if p.highlights < 0 || p.shadows != 0 {
-            let hs = CIFilter.highlightShadowAdjust()
-            hs.inputImage = img
-            hs.highlightAmount = Float(1 + min(0, p.highlights))
-            hs.shadowAmount = Float(p.shadows)
-            img = hs.outputImage ?? img
-        }
-        if p.highlights > 0 || p.whites != 0 || p.blacks != 0 {
-            let h = max(0, p.highlights)
-            img = Self.toneCurve(img, [0, max(0, 0.08 * p.blacks), 0.25 + 0.05 * p.blacks,
-                                  0.5, 0.75 + 0.05 * p.whites + 0.05 * h, min(1, 1 + 0.08 * p.whites)])
-        }
+        if p.hdr {
+            // Fused GPU HDR kernel keeps >1.0 highlight headroom unclamped through
+            // tone, saturation/vibrance, curves/levels, selective colour, and knee roll-off.
+            img = HDRPipeline.apply(img, params: p)
+        } else {
+            // Tone
+            if p.highlights < 0 || p.shadows != 0 {
+                let hs = CIFilter.highlightShadowAdjust()
+                hs.inputImage = img
+                hs.highlightAmount = Float(1 + min(0, p.highlights))
+                hs.shadowAmount = Float(p.shadows)
+                img = hs.outputImage ?? img
+            }
+            if p.highlights > 0 || p.whites != 0 || p.blacks != 0 {
+                let h = max(0, p.highlights)
+                img = Self.toneCurve(img, [0, max(0, 0.08 * p.blacks), 0.25 + 0.05 * p.blacks,
+                                      0.5, 0.75 + 0.05 * p.whites + 0.05 * h, min(1, 1 + 0.08 * p.whites)])
+            }
 
-        // Color
-        if p.saturation != 0 {
-            let cc = CIFilter.colorControls()
-            cc.inputImage = img
-            cc.saturation = Float(1 + p.saturation)
-            img = cc.outputImage ?? img
-        }
-        if p.vibrance != 0 {
-            let v = CIFilter.vibrance()
-            v.inputImage = img
-            v.amount = Float(p.vibrance)
-            img = v.outputImage ?? img
-        }
+            // Color
+            if p.saturation != 0 {
+                let cc = CIFilter.colorControls()
+                cc.inputImage = img
+                cc.saturation = Float(1 + p.saturation)
+                img = cc.outputImage ?? img
+            }
+            if p.vibrance != 0 {
+                let v = CIFilter.vibrance()
+                v.inputImage = img
+                v.amount = Float(p.vibrance)
+                img = v.outputImage ?? img
+            }
 
-        // Curves / levels / selective color, one LUT in sRGB-encoded space
-        if !p.grade.isIdentity {
-            let cube = CIFilter.colorCubeWithColorSpace()
-            cube.inputImage = img
-            cube.cubeDimension = Float(Grading.lutSize)
-            cube.cubeData = lut(p.grade)
-            cube.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-            img = cube.outputImage ?? img
+            // Curves / levels / selective color, one LUT in sRGB-encoded space
+            if !p.grade.isIdentity {
+                let cube = CIFilter.colorCubeWithColorSpace()
+                cube.inputImage = img
+                cube.cubeDimension = Float(Grading.lutSize)
+                cube.cubeData = lut(p.grade)
+                cube.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+                img = cube.outputImage ?? img
+            }
         }
 
         // Geometry
@@ -340,10 +914,10 @@ actor Renderer {
         return add.outputImage?.cropped(to: e) ?? img
     }
 
-    /// Average colour (display P3, gamma encoded) of a small patch of the
+    /// Average colour (extended sRGB by default, unclamped) of a small patch of the
     /// rendered image at a normalized point (top-left origin).
     private func sample(_ f: CIRAWFilter, _ p: Params, at pt: CGPoint,
-                        space: CFString = CGColorSpace.displayP3) -> SIMD3<Double>? {
+                        space: CFString = CGColorSpace.extendedSRGB) -> SIMD3<Double>? {
         guard let img = build(f, p) else { return nil }
         let e = img.extent
         let r = CGRect(x: e.minX + pt.x * e.width - 3, y: e.minY + (1 - pt.y) * e.height - 3, width: 7, height: 7)
@@ -363,13 +937,13 @@ actor Renderer {
     func probe(url: URL, params: Params, at pt: CGPoint, mode: DropperMode) -> SIMD3<Double>? {
         guard let f = previewFilter(url) else { return nil }
         var p = params
-        if case .tone = mode { return sample(f, p, at: pt, space: CGColorSpace.sRGB) }
+        if case .tone = mode { return sample(f, p, at: pt, space: CGColorSpace.extendedSRGB) }
         p.grade.selective = Array(repeating: HSLAdjust(), count: 6)
         p.grade.curves[0] = CurvePoint.identity
         if mode != .curve(.rgb) {
             p.grade.curves = Array(repeating: CurvePoint.identity, count: 4)
         }
-        return sample(f, p, at: pt, space: CGColorSpace.sRGB)
+        return sample(f, p, at: pt, space: CGColorSpace.extendedSRGB)
     }
 
     /// White balance (temperature, tint) that makes the patch at `pt` grey.

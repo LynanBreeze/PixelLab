@@ -36,24 +36,30 @@ struct LibraryPanel: View {
                 }
                 .frame(maxHeight: .infinity)
             } else {
-                ScrollView {
-                    if model.libraryView == .grid {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbSize), spacing: 8)], spacing: 8) {
-                            ForEach(model.visibleImages) { GridCell(item: $0) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if model.libraryView == .grid {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbSize), spacing: 8)], spacing: 8) {
+                                ForEach(model.visibleImages) { GridCell(item: $0).id($0.id) }
+                            }
+                            .padding(10)
+                        } else {
+                            LazyVStack(spacing: 2) {
+                                ForEach(model.visibleImages) { ListRow(item: $0).id($0.id) }
+                            }
+                            .padding(8)
                         }
-                        .padding(10)
-                    } else {
-                        LazyVStack(spacing: 2) {
-                            ForEach(model.visibleImages) { ListRow(item: $0) }
+                        if model.visibleImages.isEmpty {
+                            VStack(spacing: 8) {
+                                Text(L("没有符合筛选的照片")).foregroundStyle(.secondary)
+                                Button(L("清除筛选")) { model.filter = LibraryFilter() }.buttonStyle(.glass)
+                            }
+                            .padding(.top, 40)
                         }
-                        .padding(8)
                     }
-                    if model.visibleImages.isEmpty {
-                        VStack(spacing: 8) {
-                            Text(L("没有符合筛选的照片")).foregroundStyle(.secondary)
-                            Button(L("清除筛选")) { model.filter = LibraryFilter() }.buttonStyle(.glass)
-                        }
-                        .padding(.top, 40)
+                    .onChange(of: model.libraryScrollRequest) { _, req in
+                        guard let id = req?.id else { return }
+                        withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
                     }
                 }
             }
@@ -234,8 +240,11 @@ private struct RatingBadge: View {
     var compact = true
 
     var body: some View {
-        if item.rating > 0 || item.flag != .none || item.label != .none {
+        if item.params.hdr || item.rating > 0 || item.flag != .none || item.label != .none {
             HStack(spacing: 4) {
+                if item.params.hdr {
+                    Text("HDR").font(.system(size: 7, weight: .bold)).foregroundStyle(.cyan)
+                }
                 if item.label != .none {
                     Circle().fill(item.label.color).frame(width: 7, height: 7)
                 }

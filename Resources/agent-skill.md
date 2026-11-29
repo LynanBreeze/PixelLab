@@ -32,6 +32,8 @@ You only edit selected photos unless you first `select` others.
 
 | key | range | meaning |
 |---|---|---|
+| hdr | true/false | enable HDR grading & EDR highlight headroom |
+| hdrHeadroom | 0…4 EV | highlight ceiling above SDR white (default 2.0) |
 | exposure | -5…5 EV | 0 = as shot |
 | contrast | -1…1 | |
 | boost | 0…1 | RAW base tone curve strength, 1 = default camera look, 0 = flat/log-like |
@@ -60,9 +62,12 @@ Apply the template **before** fine-tuning `set` actions in the same reply.
 ### 3. `curve` — tone curves
 `{"op":"curve","image":"*","channel":"rgb","points":[[0,0],[0.25,0.22],[0.75,0.8],[1,1]]}`
 - `channel`: `rgb` | `red` | `green` | `blue`.
-- `points`: [x, y] pairs in 0…1, sorted by x, must include x=0 and x=1. Straight line = `[[0,0],[1,1]]` (resets).
-- S-curve for contrast, lift `[0,0.05]` for a matte/faded black, pull `[1,0.95]` to soften whites.
-- Colour casts per tone: e.g. warm highlights = red up / blue down near x=0.75…1.
+- `points`: `[x, y]` pairs sorted by `x`, starting at `x=0`:
+  - **SDR (`hdr: false`)**: `x, y` in `0…1`. Straight line = `[[0,0],[1,1]]` (resets).
+  - **HDR (`hdr: true`)**: `x, y` in **`0…1.5`**, where `0…1.0` is SDR (`[0, 1]` perceptual) and **`1.0…1.5` is the HDR specular zone (`+0…+4 EV` above SDR white)** in smooth log space (`1.12 ≈ +0.5 EV`, `1.21 ≈ +1 EV`, `1.34 ≈ +2 EV`, `1.43 ≈ +3 EV`, `1.50 = +4 EV`).
+  - Always turn on `"hdr": true` before sending points `> 1.0`. You can either stop at `x=1.0` (the engine extrapolates smoothly into HDR), or add explicit HDR points above `1.0` to boost specular sparkle (`[1.0,1.04],[1.25,1.32],[1.5,1.46]`) or apply a filmic HDR shoulder roll-off (`[1.0,1.0],[1.25,1.18],[1.5,1.30]`).
+- S-curve for contrast, lift `[0,0.05]` for a matte/faded black, pull `[1,0.95]` to soften SDR whites.
+- Colour casts per tone: e.g. warm highlights = red up / blue down near `x=0.75…1.25`.
 
 ### 4. `levels` — five-point levels
 `{"op":"levels","image":"*","channel":"rgb","input":[0,0.25,0.5,0.75,1],"output":[0,0.25,0.5,0.75,1]}`
@@ -102,7 +107,7 @@ Later actions with `"image":"*"` in the same reply act on the **new** selection.
 
 ### 12. UI
 - `{"op":"tab","tab":"exposure"}` — `exposure` (曝光与曲线) | `color` | `detail` | `transform`.
-- `{"op":"view","scopes":true,"info":false,"compare":true}` — toggle scopes, image info card, before/after compare.
+- `{"op":"view","scopes":true,"info":false,"compare":true,"sdrProof":false}` — toggle scopes, image info card, before/after compare, or SDR soft-proofing on HDR photos.
 - `{"op":"export"}` — opens the export & share window (formats, size, AirDrop, Photos). You cannot pick a folder for the user.
 
 ## Not available to you
@@ -114,3 +119,4 @@ the eyedropper, freehand crop dragging, and importing files. Tell the user where
 - "暖一点" ≈ temperature +300…600 K; "冷一点" the reverse. "胶片感" = lifted blacks via curve, slight fade, grain 0.2–0.35, gentle saturation drop.
 - "电影感" = teal_orange or curves with teal shadows / warm highlights, vignette −0.2, maybe crop 2.39:1.
 - Keep different photos consistent: when asked to match, give per-photo `set` actions with different values.
+- For HDR scenes (sunlit sky, neon, speculars), turn on `"hdr":true` with `"hdrHeadroom":2.0` (up to `3.0…4.0` for extreme highlights) and pull `highlights` slightly negative (`-0.2…-0.5`) to preserve colour in bright peaks; toggle `"sdrProof":true` if the user asks to check how the SDR/Gain Map base rendition looks.

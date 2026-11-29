@@ -105,11 +105,38 @@ struct CurvesEditor: View {
         })
     }
 
-    var points: [CurvePoint] { model.primarySelection?.params.grade.curves[channel.rawValue] ?? CurvePoint.identity }
+    static let hdrSplit = 1.0 / Grading.hdrMaxCurve
+    var isHDR: Bool { model.primarySelection?.params.hdr == true }
+    var maxCurveVal: Double { isHDR ? Grading.hdrMaxCurve : 1.0 }
+    var headroomEV: Double { model.primarySelection?.params.hdrHeadroom ?? 2.0 }
+
+    var rawPoints: [CurvePoint] { model.primarySelection?.params.grade.curves[channel.rawValue] ?? CurvePoint.identity }
+    var points: [CurvePoint] {
+        if isHDR && rawPoints == CurvePoint.identity {
+            return [CurvePoint(x: 0, y: 0), CurvePoint(x: Grading.hdrMaxCurve, y: Grading.hdrMaxCurve)]
+        }
+        return rawPoints
+    }
+
+    func toPlot(_ v: Double) -> Double {
+        min(1, max(0, v / maxCurveVal))
+    }
+
+    func fromPlot(_ t: Double) -> Double {
+        min(1, max(0, t)) * maxCurveVal
+    }
 
     func write(_ pts: [CurvePoint]) {
+        let normalized: [CurvePoint]
+        if pts.count == 2,
+           abs(pts[0].x) < 1e-4, abs(pts[0].y) < 1e-4,
+           abs(pts[1].x - Grading.hdrMaxCurve) < 1e-4, abs(pts[1].y - Grading.hdrMaxCurve) < 1e-4 {
+            normalized = CurvePoint.identity
+        } else {
+            normalized = pts
+        }
         let ch = channel.rawValue
-        model.mutate(coalesce: "curve\(ch)") { $0.grade.curves[ch] = pts }
+        model.mutate(coalesce: "curve\(ch)") { $0.grade.curves[ch] = normalized }
     }
 
     var body: some View {
@@ -123,17 +150,20 @@ struct CurvesEditor: View {
                 // corners and edges) are fully inside the hit area.
                 let size = CGSize(width: geo.size.width - 2 * Self.inset,
                                   height: geo.size.height - 2 * Self.inset)
+                let shownPoints = Array(points.enumerated()).filter { isHDR || $0.element.x <= 1.001 }
                 ZStack {
                     RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.25))
                     Group {
                         grid(size)
-                        HistogramView(histogram: model.primarySelection?.histogram, channel: channel)
+                        if isHDR { hdrBackdrop(size) }
+                        HistogramView(histogram: isHDR ? model.primarySelection?.histogram : model.primarySelection?.histogram?.sdrOnly,
+                                      channel: channel)
                         curvePath(size).stroke(channelColor(channel).opacity(0.9), lineWidth: 1.5)
-                        ForEach(Array(points.enumerated()), id: \.offset) { i, p in
-                            Circle().fill(.white).frame(width: 10, height: 10)
+                        ForEach(shownPoints, id: \.offset) { i, p in
+                            Circle().fill(p.x > 1.001 || p.y > 1.001 ? Color.cyan : .white).frame(width: 10, height: 10)
                                 .overlay(Circle().stroke(.black.opacity(0.4), lineWidth: 0.5))
                                 .scaleEffect(dragIndex == i ? 1.3 : 1)
-                                .position(x: p.x * size.width, y: (1 - p.y) * size.height)
+                                .position(x: toPlot(p.x) * size.width, y: (1 - toPlot(p.y)) * size.height)
                         }
                     }
                     .frame(width: size.width, height: size.height)
@@ -151,8 +181,9 @@ struct CurvesEditor: View {
 
     func grid(_ s: CGSize) -> some View {
         Path { p in
-            for i in 1..<4 {
-                let x = s.width * CGFloat(i) / 4, y = s.height * CGFloat(i) / 4
+            let steps = isHDR ? 6 : 4
+            for i in 1..<steps {
+                let x = s.width * CGFloat(i) / CGFloat(steps), y = s.height * CGFloat(i) / CGFloat(steps)
                 p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: s.height))
                 p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y))
             }
@@ -160,12 +191,55 @@ struct CurvesEditor: View {
         .stroke(.white.opacity(0.08), lineWidth: 0.5)
     }
 
+    func hdrBackdrop(_ s: CGSize) -> some View {
+        Canvas { c, size in
+            let splitX = size.width * Self.hdrSplit
+            let splitY = size.height * (1 - Self.hdrSplit)
+
+            // L-shaped HDR region (input > 1.0 or output > 1.0)
+            var hdrRegion = Path()
+            hdrRegion.addRect(CGRect(origin: .zero, size: size))
+            hdrRegion.addRect(CGRect(x: 0, y: splitY, width: splitX, height: size.height - splitY))
+            c.fill(hdrRegion, with: .color(.cyan.opacity(0.07)), style: FillStyle(eoFill: true))
+
+            var sdrBounds = Path()
+            sdrBounds.move(to: CGPoint(x: splitX, y: 0)); sdrBounds.addLine(to: CGPoint(x: splitX, y: size.height))
+            sdrBounds.move(to: CGPoint(x: 0, y: splitY)); sdrBounds.addLine(to: CGPoint(x: size.width, y: splitY))
+            c.stroke(sdrBounds, with: .color(.cyan.opacity(0.5)), style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
+
+            if model.sdrProof {
+                var clampLine = Path()
+                clampLine.move(to: CGPoint(x: 0, y: splitY)); clampLine.addLine(to: CGPoint(x: size.width, y: splitY))
+                c.stroke(clampLine, with: .color(.orange.opacity(0.85)), style: StrokeStyle(lineWidth: 1.0, dash: [4, 2]))
+                c.draw(Text(L("SDR 压缩上限")).font(.system(size: 8, weight: .medium)).foregroundStyle(.orange.opacity(0.9)),
+                       at: CGPoint(x: 4, y: max(10, splitY - 3)), anchor: .bottomLeading)
+            } else if headroomEV > 0.05 {
+                let ceilU = HDRPipeline.linearToCurve(exp2(min(4, max(0, headroomEV))))
+                let ceilY = (1 - toPlot(ceilU)) * size.height
+                var ceilLine = Path()
+                ceilLine.move(to: CGPoint(x: 0, y: ceilY)); ceilLine.addLine(to: CGPoint(x: size.width, y: ceilY))
+                c.stroke(ceilLine, with: .color(.orange.opacity(0.65)), style: StrokeStyle(lineWidth: 0.8, dash: [4, 3]))
+                c.draw(Text(String(format: "+%.1f EV", headroomEV)).font(.system(size: 7.5)).foregroundStyle(.orange.opacity(0.85)),
+                       at: CGPoint(x: size.width - 4, y: max(12, ceilY - 2)), anchor: .bottomTrailing)
+            }
+
+            c.draw(Text("HDR +4 EV").font(.system(size: 8, weight: .semibold)).foregroundStyle(.cyan.opacity(0.85)),
+                   at: CGPoint(x: size.width - 4, y: 4), anchor: .topTrailing)
+            c.draw(Text("SDR").font(.system(size: 8, weight: .medium)).foregroundStyle(.white.opacity(0.45)),
+                   at: CGPoint(x: splitX - 4, y: size.height - 4), anchor: .bottomTrailing)
+        }
+        .allowsHitTesting(false)
+    }
+
     func curvePath(_ s: CGSize) -> Path {
-        let f = Grading.spline(points)
+        let f = isHDR ? Grading.hdrCurve(points) : Grading.hdrCurve(rawPoints)
         return Path { p in
-            for i in 0...100 {
-                let x = Double(i) / 100
-                let pt = CGPoint(x: x * s.width, y: (1 - min(1, max(0, f(x)))) * s.height)
+            let steps = isHDR ? 140 : 100
+            for i in 0...steps {
+                let px = Double(i) / Double(steps)
+                let x = fromPlot(px)
+                let py = toPlot(f(x))
+                let pt = CGPoint(x: px * s.width, y: (1 - py) * s.height)
                 i == 0 ? p.move(to: pt) : p.addLine(to: pt)
             }
         }
@@ -177,9 +251,11 @@ struct CurvesEditor: View {
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - Self.inset, y: p.y - Self.inset) }
 
     func nearest(_ loc: CGPoint, _ s: CGSize) -> Int? {
-        let hits = points.enumerated().map { i, p in
-            (i, hypot(p.x * s.width - loc.x, (1 - p.y) * s.height - loc.y))
-        }.filter { $0.1 < 14 }
+        let hits = points.enumerated().compactMap { i, p -> (Int, CGFloat)? in
+            guard isHDR || p.x <= 1.001 else { return nil }
+            let d = hypot(toPlot(p.x) * s.width - loc.x, (1 - toPlot(p.y)) * s.height - loc.y)
+            return d < 14 ? (i, d) : nil
+        }
         return hits.min { $0.1 < $1.1 }?.0
     }
 
@@ -192,8 +268,9 @@ struct CurvesEditor: View {
                     if let i = nearest(start, s) {
                         dragIndex = i
                     } else {
-                        let x = min(1, max(0, start.x / s.width))
-                        let y = Grading.spline(pts)(x)
+                        let x = min(maxCurveVal, max(0, fromPlot(start.x / s.width)))
+                        let f = isHDR ? Grading.hdrCurve(pts) : Grading.spline(pts)
+                        let y = min(maxCurveVal, max(0, f(x)))
                         pts.append(CurvePoint(x: x, y: y))
                         pts.sort { $0.x < $1.x }
                         dragIndex = pts.firstIndex { $0.x == x }
@@ -202,9 +279,9 @@ struct CurvesEditor: View {
                 guard let i = dragIndex, i < pts.count else { return }
                 // Keep points ordered: a point can't pass its neighbours.
                 let lo = i > 0 ? pts[i - 1].x + 0.01 : 0
-                let hi = i < pts.count - 1 ? pts[i + 1].x - 0.01 : 1
-                pts[i].x = min(hi, max(lo, loc.x / s.width))
-                pts[i].y = min(1, max(0, 1 - loc.y / s.height))
+                let hi = i < pts.count - 1 ? pts[i + 1].x - 0.01 : maxCurveVal
+                pts[i].x = min(hi, max(lo, fromPlot(loc.x / s.width)))
+                pts[i].y = min(maxCurveVal, max(0, fromPlot(1 - loc.y / s.height)))
                 write(pts)
             }
             .onEnded { _ in dragIndex = nil }
@@ -212,17 +289,19 @@ struct CurvesEditor: View {
 
     func addPoint(_ loc: CGPoint, _ s: CGSize) {
         guard nearest(loc, s) == nil else { return }
-        let x = min(1, max(0, loc.x / s.width))
+        let x = min(maxCurveVal, max(0, fromPlot(loc.x / s.width)))
         guard !points.contains(where: { abs($0.x - x) < 0.02 }) else { return }
         var pts = points
-        pts.append(CurvePoint(x: x, y: Grading.spline(pts)(x)))
+        let f = isHDR ? Grading.hdrCurve(pts) : Grading.spline(pts)
+        pts.append(CurvePoint(x: x, y: min(maxCurveVal, max(0, f(x)))))
         pts.sort { $0.x < $1.x }
         write(pts)
     }
 
     func removeNear(_ loc: CGPoint, _ s: CGSize) {
-        // End points stay; they can be moved but not removed.
-        guard let i = nearest(loc, s), i != 0, i != points.count - 1 else { return }
+        // End points stay unless it's an added HDR point past x = 1.0.
+        guard let i = nearest(loc, s), i != 0 else { return }
+        if i == points.count - 1 && !(points.count > 2 && points[i].x > 1.02) { return }
         var pts = points
         pts.remove(at: i)
         write(pts)
@@ -258,7 +337,7 @@ struct LevelsEditor: View {
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.25))
                         .frame(width: w, height: h).offset(y: top)
-                    HistogramView(histogram: model.primarySelection?.histogram, channel: channel)
+                    HistogramView(histogram: model.primarySelection?.histogram?.sdrOnly, channel: channel)
                         .frame(width: w, height: h).offset(y: top)
                     // input → output mapping lines
                     Path { p in

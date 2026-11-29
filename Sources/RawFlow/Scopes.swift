@@ -39,43 +39,101 @@ enum Scopes {
         return CGPoint(x: 0.5 + cb, y: 0.5 - cr)
     }
 
-    static func compute(_ cg: CGImage) -> ScopeImages? {
+    static func compute(_ cg: CGImage, hdr: Bool = false) -> ScopeImages? {
         let w = min(360, cg.width), h = max(1, w * cg.height / max(1, cg.width))
-        var px = [UInt8](repeating: 0, count: w * h * 4)
-        let ok = px.withUnsafeMutableBytes { buf -> Bool in
-            guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            c.interpolationQuality = .medium
-            c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
-        }
-        guard ok else { return nil }
-
         let L = levels, V = vsize
         var wave = [Float](repeating: 0, count: w * L)
         var par = [[Float]](repeating: [Float](repeating: 0, count: w * L), count: 3)
         var vc = [Float](repeating: 0, count: V * V)
         var vr = vc, vg = vc, vb = vc
-        let bins = 128
-        var hr = [Float](repeating: 0, count: bins), hg = hr, hb = hr, hl = hr
+        let sdrBins = hdr ? 120 : 128, hdrBins = hdr ? 60 : 0, totalBins = sdrBins + hdrBins
+        var hr = [Float](repeating: 0, count: totalBins), hg = hr, hb = hr, hl = hr
+        var maxLin = 1.0
+        var hdrPixels = 0
 
-        for y in 0..<h {
-            for x in 0..<w {
-                let i = (y * w + x) * 4
-                let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
-                let rf = Double(r) / 255, gf = Double(g) / 255, bf = Double(b) / 255
-                let (yl, cb, cr) = ycc(rf, gf, bf)
-                let ly = min(L - 1, Int(yl * Double(L - 1)))
-                wave[(L - 1 - ly) * w + x] += 1
-                par[0][(L - 1 - r * (L - 1) / 255) * w + x] += 1
-                par[1][(L - 1 - g * (L - 1) / 255) * w + x] += 1
-                par[2][(L - 1 - b * (L - 1) / 255) * w + x] += 1
-                let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V)))), vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
-                let vi = vy * V + vx
-                vc[vi] += 1; vr[vi] += Float(rf); vg[vi] += Float(gf); vb[vi] += Float(bf)
-                hr[r * bins / 256] += 1; hg[g * bins / 256] += 1; hb[b * bins / 256] += 1
-                hl[min(bins - 1, Int(yl * Double(bins)))] += 1
+        if hdr {
+            var px = [Float](repeating: 0, count: w * h * 4)
+            let info = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            let ok = px.withUnsafeMutableBytes { buf -> Bool in
+                guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 32, bytesPerRow: w * 16,
+                                        space: HDRPipeline.workingSpace, bitmapInfo: info) else { return false }
+                c.interpolationQuality = .medium
+                c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard ok else { return nil }
+
+            let sdrSplit = 0.72
+            @inline(__always) func mapHDR(_ lin: Double) -> Double {
+                if lin <= 1.0 { return max(0.0, HDRPipeline.linearToPerceptual(lin)) * sdrSplit }
+                return sdrSplit + (1.0 - sdrSplit) * min(1.0, log2(lin) / 4.0)
+            }
+            @inline(__always) func hbin(_ lin: Double) -> Int {
+                let u = min(Grading.hdrMaxCurve, max(0.0, HDRPipeline.linearToCurve(lin)))
+                return min(totalBins - 1, Int((u / Grading.hdrMaxCurve) * Double(totalBins - 1)))
+            }
+
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    let r = Double(px[i]), g = Double(px[i + 1]), b = Double(px[i + 2])
+                    let Y = max(0.0, 0.2289746 * r + 0.6917385 * g + 0.0792869 * b)
+                    let mx = max(r, max(g, b))
+                    if mx > 1.0 { hdrPixels += 1 }
+                    if mx > maxLin { maxLin = mx }
+
+                    let ly = min(L - 1, max(0, Int(mapHDR(Y) * Double(L - 1))))
+                    let ry = min(L - 1, max(0, Int(mapHDR(r) * Double(L - 1))))
+                    let gy = min(L - 1, max(0, Int(mapHDR(g) * Double(L - 1))))
+                    let by = min(L - 1, max(0, Int(mapHDR(b) * Double(L - 1))))
+                    wave[(L - 1 - ly) * w + x] += 1
+                    par[0][(L - 1 - ry) * w + x] += 1
+                    par[1][(L - 1 - gy) * w + x] += 1
+                    par[2][(L - 1 - by) * w + x] += 1
+
+                    let rp = max(0.0, HDRPipeline.linearToPerceptual(r))
+                    let gp = max(0.0, HDRPipeline.linearToPerceptual(g))
+                    let bp = max(0.0, HDRPipeline.linearToPerceptual(b))
+                    let mp = max(1.0, max(rp, max(gp, bp)))
+                    let rn = rp / mp, gn = gp / mp, bn = bp / mp
+                    let (_, cb, cr) = ycc(rn, gn, bn)
+                    let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V))))
+                    let vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
+                    let vi = vy * V + vx
+                    vc[vi] += 1; vr[vi] += Float(rn); vg[vi] += Float(gn); vb[vi] += Float(bn)
+
+                    hr[hbin(r)] += 1; hg[hbin(g)] += 1; hb[hbin(b)] += 1; hl[hbin(Y)] += 1
+                }
+            }
+        } else {
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let ok = px.withUnsafeMutableBytes { buf -> Bool in
+                guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                c.interpolationQuality = .medium
+                c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard ok else { return nil }
+
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
+                    let rf = Double(r) / 255, gf = Double(g) / 255, bf = Double(b) / 255
+                    let (yl, cb, cr) = ycc(rf, gf, bf)
+                    let ly = min(L - 1, Int(yl * Double(L - 1)))
+                    wave[(L - 1 - ly) * w + x] += 1
+                    par[0][(L - 1 - r * (L - 1) / 255) * w + x] += 1
+                    par[1][(L - 1 - g * (L - 1) / 255) * w + x] += 1
+                    par[2][(L - 1 - b * (L - 1) / 255) * w + x] += 1
+                    let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V)))), vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
+                    let vi = vy * V + vx
+                    vc[vi] += 1; vr[vi] += Float(rf); vg[vi] += Float(gf); vb[vi] += Float(bf)
+                    hr[r * 128 / 256] += 1; hg[g * 128 / 256] += 1; hb[b * 128 / 256] += 1
+                    hl[min(127, Int(yl * 128.0))] += 1
+                }
             }
         }
 
@@ -122,7 +180,12 @@ enum Scopes {
         let norm = { (a: [Float]) in a.map { $0 / mx } }
         guard let wi = image(wpx, w, L), let pi = image(ppx, pw, L), let vi = image(vpx, V, V) else { return nil }
         return ScopeImages(waveform: wi, parade: pi, vector: vi,
-                           histogram: Histogram(r: norm(hr), g: norm(hg), b: norm(hb), l: norm(hl)))
+                           histogram: Histogram(
+                            r: norm(hr), g: norm(hg), b: norm(hb), l: norm(hl),
+                            sdrSplit: Double(sdrBins) / Double(totalBins),
+                            peakHeadroomEV: maxLin > 1.0 ? min(6.0, log2(maxLin)) : 0,
+                            hdrPixelRatio: Double(hdrPixels) / Double(max(1, w * h))
+                           ))
     }
 
     private static func image(_ px: [UInt8], _ w: Int, _ h: Int) -> CGImage? {
@@ -219,7 +282,14 @@ struct ScopePanel: View {
     @AppStorage("scope.skin") private var skin = true
     @AppStorage("scope.size") private var size = 200.0
 
+    private struct ScopeKey: Equatable {
+        let img: ObjectIdentifier?
+        let hdr: Bool
+        let sdrProof: Bool
+    }
+
     var kinds: [ScopeKind] { ScopeKind.allCases.filter { kindsRaw.split(separator: ",").contains(Substring($0.rawValue)) } }
+    var isHDR: Bool { item.params.hdr }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -239,9 +309,10 @@ struct ScopePanel: View {
             Resizer(axis: .vertical, value: $size, range: 120...520, reset: 200).offset(y: 5)
         }
         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
-        .task(id: item.preview.map(ObjectIdentifier.init)) {
+        .task(id: ScopeKey(img: item.preview.map(ObjectIdentifier.init), hdr: isHDR, sdrProof: model.sdrProof)) {
             guard let cg = item.preview else { return }
-            let r = await Task.detached(priority: .userInitiated) { Scopes.compute(cg) }.value
+            let hdr = isHDR
+            let r = await Task.detached(priority: .userInitiated) { Scopes.compute(cg, hdr: hdr) }.value
             if !Task.isCancelled { data = r }
         }
     }
@@ -252,6 +323,10 @@ struct ScopePanel: View {
             if kinds.contains(.vectorscope) {
                 Divider().frame(height: 14).padding(.horizontal, 2)
                 chip(L("肤色线"), on: skin) { skin.toggle() }
+            }
+            if item.params.hdr {
+                Divider().frame(height: 14).padding(.horizontal, 2)
+                chip(L("SDR 预览"), on: model.sdrProof) { model.toggleSDRProof() }
             }
         }
     }
@@ -277,10 +352,10 @@ struct ScopePanel: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.55))
             switch k {
             case .waveform:
-                LevelGrid()
+                LevelGrid(hdr: isHDR, headroomEV: item.params.hdrHeadroom, sdrProof: model.sdrProof)
                 if let d = data { trace(d.waveform) }
             case .parade:
-                LevelGrid(columns: 3)
+                LevelGrid(columns: 3, hdr: isHDR, headroomEV: item.params.hdrHeadroom, sdrProof: model.sdrProof)
                 if let d = data { trace(d.parade) }
             case .vectorscope:
                 VectorGraticule(skin: skin)
@@ -288,7 +363,37 @@ struct ScopePanel: View {
                     trace(d.vector).clipShape(Circle().inset(by: 2))
                 }
             case .histogram:
-                if let d = data { HistogramView(histogram: d.histogram, channel: .rgb).padding(6) }
+                if let d = data {
+                    GeometryReader { geo in
+                        ZStack(alignment: .topTrailing) {
+                            if d.histogram.sdrSplit < 0.999 {
+                                let sx = geo.size.width * d.histogram.sdrSplit
+                                Rectangle()
+                                    .fill(.cyan.opacity(0.08))
+                                    .frame(width: max(0, geo.size.width - sx))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                            HistogramView(histogram: d.histogram, channel: .rgb)
+                            if d.histogram.sdrSplit < 0.999 {
+                                let sx = geo.size.width * d.histogram.sdrSplit
+                                Path { p in
+                                    p.move(to: CGPoint(x: sx, y: 0))
+                                    p.addLine(to: CGPoint(x: sx, y: geo.size.height))
+                                }
+                                .stroke(.cyan.opacity(0.6), style: StrokeStyle(lineWidth: 0.9, dash: [3, 3]))
+                                Text("SDR")
+                                    .font(.system(size: 7))
+                                    .foregroundStyle(.white.opacity(0.45))
+                                    .position(x: max(12, sx - 13), y: 8)
+                                Text("HDR")
+                                    .font(.system(size: 7, weight: .semibold))
+                                    .foregroundStyle(.cyan.opacity(0.85))
+                                    .padding(3)
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
             }
         }
         .frame(width: k == .vectorscope ? h : k == .parade ? h * 1.9 : h * 1.45, height: h)
@@ -303,18 +408,69 @@ struct ScopePanel: View {
     }
 }
 
-/// Horizontal lines at 0/25/50/75/100 %, with labels, like Resolve's 10-bit marks.
+/// Horizontal lines at 0/25/50/75/100 % (SDR) or SDR + +2/+4 EV headroom marks (HDR).
 private struct LevelGrid: View {
     var columns = 1
+    var hdr = false
+    var headroomEV = 2.0
+    var sdrProof = false
+
     var body: some View {
         Canvas { c, s in
-            for (i, v) in [0.0, 0.25, 0.5, 0.75, 1.0].enumerated() {
-                let y = s.height * (1 - v)
-                var p = Path(); p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y))
-                c.stroke(p, with: .color(.white.opacity(i == 0 || i == 4 ? 0.22 : 0.12)), lineWidth: 0.5)
-                if i > 0 && i < 4 {
-                    c.draw(Text("\(Int(v * 1023))").font(.system(size: 7)).foregroundStyle(.white.opacity(0.35)),
-                           at: CGPoint(x: 3, y: y - 5), anchor: .leading)
+            if hdr {
+                let sdrY = s.height * (1 - 0.72)
+                c.fill(Path(CGRect(x: 0, y: 0, width: s.width, height: sdrY)), with: .color(.cyan.opacity(0.08)))
+
+                let marks: [(Double, String, Color, Double, CGFloat)] = [
+                    (0.0, "", .white, 0.22, 0.5),
+                    (0.18, "", .white, 0.08, 0.5),
+                    (0.36, "50%", .white, 0.14, 0.5),
+                    (0.54, "", .white, 0.08, 0.5),
+                    (0.72, "", .cyan, 0.7, 1.0),
+                    (0.79, "", .cyan, 0.12, 0.5),
+                    (0.86, "+2 EV", .cyan, 0.25, 0.5),
+                    (0.93, "", .cyan, 0.12, 0.5),
+                    (1.0, "", .cyan, 0.22, 0.5),
+                ]
+                for (v, label, color, op, lw) in marks {
+                    let y = s.height * (1 - v)
+                    var p = Path(); p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y))
+                    c.stroke(p, with: .color(color.opacity(op)), lineWidth: lw)
+                    if !label.isEmpty {
+                        c.draw(Text(label).font(.system(size: 7)).foregroundStyle(color.opacity(v > 0.72 ? 0.65 : 0.35)),
+                               at: CGPoint(x: 3, y: min(s.height - 4, max(6, y - 5))), anchor: .leading)
+                    }
+                }
+                c.draw(Text("HDR (+4 EV)").font(.system(size: 7.5, weight: .semibold)).foregroundStyle(.cyan.opacity(0.85)),
+                       at: CGPoint(x: s.width - 4, y: 7), anchor: .trailing)
+                c.draw(Text("HDR").font(.system(size: 7, weight: .semibold)).foregroundStyle(.cyan.opacity(0.85)),
+                       at: CGPoint(x: 3, y: sdrY - 6), anchor: .leading)
+                c.draw(Text("SDR").font(.system(size: 7)).foregroundStyle(.white.opacity(0.55)),
+                       at: CGPoint(x: 3, y: sdrY + 6), anchor: .leading)
+
+                if sdrProof {
+                    var cp = Path(); cp.move(to: CGPoint(x: 0, y: sdrY)); cp.addLine(to: CGPoint(x: s.width, y: sdrY))
+                    c.stroke(cp, with: .color(.orange.opacity(0.85)), style: StrokeStyle(lineWidth: 1.0, dash: [4, 2]))
+                    c.draw(Text(L("SDR 压缩")).font(.system(size: 7, weight: .semibold)).foregroundStyle(.orange.opacity(0.9)),
+                           at: CGPoint(x: s.width - 4, y: sdrY - 6), anchor: .trailing)
+                } else {
+                    let ceilingY = s.height * (1 - (0.72 + 0.28 * min(1, max(0, headroomEV / 4.0))))
+                    var cp = Path(); cp.move(to: CGPoint(x: 0, y: ceilingY)); cp.addLine(to: CGPoint(x: s.width, y: ceilingY))
+                    c.stroke(cp, with: .color(.orange.opacity(0.65)), style: StrokeStyle(lineWidth: 0.8, dash: [4, 3]))
+                    if headroomEV > 0.05 {
+                        c.draw(Text(String(format: "+%.1f EV", headroomEV)).font(.system(size: 7)).foregroundStyle(.orange.opacity(0.85)),
+                               at: CGPoint(x: s.width - 4, y: max(15, ceilingY - 5)), anchor: .trailing)
+                    }
+                }
+            } else {
+                for (i, v) in [0.0, 0.25, 0.5, 0.75, 1.0].enumerated() {
+                    let y = s.height * (1 - v)
+                    var p = Path(); p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: s.width, y: y))
+                    c.stroke(p, with: .color(.white.opacity(i == 0 || i == 4 ? 0.22 : 0.12)), lineWidth: 0.5)
+                    if i > 0 && i < 4 {
+                        c.draw(Text("\(Int(v * 1023))").font(.system(size: 7)).foregroundStyle(.white.opacity(0.35)),
+                               at: CGPoint(x: 3, y: y - 5), anchor: .leading)
+                    }
                 }
             }
             for i in 1..<max(1, columns) {

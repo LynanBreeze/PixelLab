@@ -11,13 +11,18 @@ final class RenderService {
     private var thumbs: Set<UUID> = []
     /// While an on-photo editor is open, previews leave out the steps it edits.
     var skip: RenderSkip = []
+    /// Non-destructive SDR soft-proofing for HDR photos.
+    var sdrProof = false
 
     func loadThumbnail(_ item: ImageItem) {
         guard item.thumbnail == nil, !thumbs.contains(item.id) else { return }
         thumbs.insert(item.id)
         let url = item.url
         Task {
-            let r = await Task.detached(priority: .utility) { Renderer.thumbnail(url, maxEdge: 400) }.value
+            var r = await Task.detached(priority: .utility) { Renderer.embeddedThumbnail(url, maxEdge: 400) }.value
+            if r == nil {
+                r = await Renderer.shared.fallbackThumbnail(url: url, maxEdge: 400)
+            }
             if let cg = r?.image, item.thumbnail == nil { setThumbnail(item, cg) }
             // Photos edited in an earlier session get a thumbnail with their edits.
             if await Task.detached(priority: .utility, operation: { SettingsStore.hasSettings(url) }).value {
@@ -72,10 +77,10 @@ final class RenderService {
             var ok = true
             repeat {
                 pending.remove(id)
-                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip) {
+                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip, sdrProof: sdrProof) {
                     item.preview = r.image
                     item.histogram = r.histogram
-                    if skip.isEmpty, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
+                    if skip.isEmpty && !sdrProof, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
                 } else {
                     ok = false
                 }

@@ -47,7 +47,10 @@ private struct LookRow: View {
                 .overlay {
                     Group {
                         if let cg = item?.templates[id] {
-                            Image(decorative: cg, scale: 1).resizable().scaledToFit()
+                            Image(decorative: cg, scale: 1)
+                                .resizable()
+                                .allowedDynamicRange(item?.params.hdr == true && !model.sdrProof ? .constrainedHigh : .standard)
+                                .scaledToFit()
                         } else if let t = item?.thumbnail {
                             Image(nsImage: t).resizable().scaledToFit()
                         }

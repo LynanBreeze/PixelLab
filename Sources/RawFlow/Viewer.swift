@@ -42,6 +42,18 @@ final class ViewerState {
         scale = new
         clamp()
     }
+
+    /// Maps a viewport-normalized compare split (`0...1` across `frame.width`)
+    /// into photo-normalized coordinates (`0...1` across `fitted.width * scale`),
+    /// keeping the before/after mask locked to the handle across portrait letterboxing,
+    /// zoom, and pan offsets.
+    func compareSplitInPhoto(viewportSplit: Double) -> Double {
+        let photoWidth = fitted.width * scale
+        guard frame.width > 0, photoWidth > 0 else { return min(1, max(0, viewportSplit)) }
+        let handleX = frame.minX + frame.width * viewportSplit
+        let photoMinX = frame.midX + offset.width - photoWidth / 2
+        return min(1, max(0, (handleX - photoMinX) / photoWidth))
+    }
 }
 
 /// AppKit view that sits in the hit chain and receives trackpad/mouse events:
@@ -56,6 +68,11 @@ final class CatcherView: NSView {
     var viewer: ViewerState?
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with e: NSEvent) {
+        if window?.firstResponder is NSText { window?.makeFirstResponder(self) }
+        super.mouseDown(with: e)
+    }
 
     private func centered(_ e: NSEvent) -> CGPoint {
         let p = convert(e.locationInWindow, from: nil)
@@ -136,7 +153,7 @@ struct Viewer: View {
                 ForEach(items) { item in
                     GeometryReader { g in
                         ZStack {
-                            PhotoLayer(item: item, split: model.compareOn ? model.compareSplit : nil)
+                            PhotoLayer(item: item, split: model.compareOn ? model.compareSplit : nil, hdr: item.params.hdr && !model.sdrProof)
                             if model.compareOn { CompareHandle(width: g.size.width) }
                             overlayInfo(item)
                         }
@@ -147,6 +164,7 @@ struct Viewer: View {
             }
             .padding(16)
         }
+        .simultaneousGesture(TapGesture().onEnded { model.clearTextFocus() })
     }
 
     func overlayInfo(_ item: ImageItem) -> some View {
@@ -160,6 +178,16 @@ struct Viewer: View {
                     tag("\(Int(viewer.scale * 100))%")
                 }
                 Spacer()
+                if item.params.hdr {
+                    if model.sdrProof {
+                        tag(L("SDR 兼容预览 · 已压缩至 SDR"))
+                    } else {
+                        let clipped = (item.histogram?.peakHeadroomEV ?? 0) > model.displayPotentialEV + 0.15
+                        let label = String(format: "HDR · +%.1f EV", item.params.hdrHeadroom)
+                            + (clipped ? " · " + L("超出屏幕余量") : "")
+                        tag(label)
+                    }
+                }
             }
         }
         .padding(12)
@@ -175,29 +203,39 @@ struct Viewer: View {
 struct PhotoLayer: View {
     let item: ImageItem
     let split: Double?   // nil = no compare
+    var hdr = false
 
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .leading) {
+            ZStack {
                 if let split, let before = item.before {
-                    fit(before)
+                    fit(before, hdr: false)
+                        .frame(width: geo.size.width, height: geo.size.height)
                     if let after = item.preview {
-                        fit(after).mask(alignment: .leading) {
-                            Rectangle().frame(width: geo.size.width * split)
-                        }
+                        fit(after, hdr: hdr)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .mask(alignment: .leading) {
+                                Rectangle().frame(width: geo.size.width * min(1, max(0, split)))
+                            }
                     }
                 } else if let after = item.preview {
-                    fit(after)
+                    fit(after, hdr: hdr)
+                        .frame(width: geo.size.width, height: geo.size.height)
                 } else if let t = item.thumbnail {
                     Image(nsImage: t).resizable().scaledToFit()
+                        .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
     }
 
-    func fit(_ cg: CGImage) -> some View {
-        Image(decorative: cg, scale: 1).resizable().interpolation(.high).scaledToFit()
+    func fit(_ cg: CGImage, hdr: Bool) -> some View {
+        Image(decorative: cg, scale: 1)
+            .resizable()
+            .interpolation(.high)
+            .allowedDynamicRange(hdr ? .high : .standard)
+            .scaledToFit()
     }
 }
 
@@ -209,7 +247,18 @@ struct CompareHandle: View {
         GeometryReader { geo in
             let x = geo.size.width * model.compareSplit
             ZStack {
-                Rectangle().fill(.white.opacity(0.85)).frame(width: 1.5)
+                Rectangle()
+                    .fill(LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0), location: 0),
+                            .init(color: .white.opacity(0.42), location: 0.16),
+                            .init(color: .white.opacity(0.42), location: 0.84),
+                            .init(color: .white.opacity(0), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ))
+                    .frame(width: 1)
                 Image(systemName: "arrow.left.and.right")
                     .font(.callout.weight(.semibold))
                     .frame(width: 34, height: 34)
@@ -236,7 +285,8 @@ struct ZoomedPhoto: View {
         if model.selection.count == 1, let item = model.primarySelection, viewer.frame.width > 0 {
             let f = viewer.fitted
             let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
-            PhotoLayer(item: item, split: model.compareOn ? model.compareSplit : nil)
+            let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
+            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof)
                 .frame(width: size.width, height: size.height)
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)
                 .allowsHitTesting(false)
