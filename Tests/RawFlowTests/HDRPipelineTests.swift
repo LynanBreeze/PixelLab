@@ -390,4 +390,97 @@ struct HDRPipelineTests {
         model.setFullScreenPreview(false)
         #expect(model.fullScreenPreview == false)
     }
+
+    @Test("HDRPipeline.defringe removes purple edge fringe while preserving flat purple regions")
+    func defringeEdgeAndFlatProtection() {
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let w = 32, h = 16
+        let bright = CIImage(color: CIColor(red: 4.0, green: 4.0, blue: 4.0, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 12, height: h))
+        let fringe = CIImage(color: CIColor(red: 1.6, green: 0.3, blue: 1.8, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 12, y: 0, width: 2, height: h))
+        let dark = CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 14, y: 0, width: 18, height: h))
+        let edgeScene = bright.composited(over: fringe.composited(over: dark)).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+
+        let cleaned = HDRPipeline.defringe(edgeScene, purple: 1.0, green: 0.0, radius: 0.5, purpleHue: (265, 325))
+        var px = [Float](repeating: 0, count: 4)
+        ctx.render(cleaned, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 12, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let fringeSpread = max(px[0], max(px[1], px[2])) - min(px[0], min(px[1], px[2]))
+        #expect(fringeSpread < 0.35)
+
+        // Custom purple hue range excluding ~292° must preserve the purple edge.
+        let excludedPurple = HDRPipeline.defringe(edgeScene, purple: 1.0, green: 0.0, radius: 0.5, purpleHue: (205, 235))
+        var exPx = [Float](repeating: 0, count: 4)
+        ctx.render(excludedPurple, toBitmap: &exPx, rowBytes: 16, bounds: CGRect(x: 12, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let excludedSpread = max(exPx[0], max(exPx[1], exPx[2])) - min(exPx[0], min(exPx[1], exPx[2]))
+        #expect(excludedSpread > 1.2)
+
+        // Green edge fringe (~124°): removed when inside greenHue, preserved when outside.
+        let greenFringe = CIImage(color: CIColor(red: 0.2, green: 1.8, blue: 0.3, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 12, y: 0, width: 2, height: h))
+        let greenScene = bright.composited(over: greenFringe.composited(over: dark)).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        let greenCleaned = HDRPipeline.defringe(greenScene, purple: 0.0, green: 1.0, radius: 0.5, greenHue: (95, 155))
+        var gPx = [Float](repeating: 0, count: 4)
+        ctx.render(greenCleaned, toBitmap: &gPx, rowBytes: 16, bounds: CGRect(x: 12, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let greenSpread = max(gPx[0], max(gPx[1], gPx[2])) - min(gPx[0], min(gPx[1], gPx[2]))
+        #expect(greenSpread < 0.35)
+
+        let greenExcluded = HDRPipeline.defringe(greenScene, purple: 0.0, green: 1.0, radius: 0.5, greenHue: (45, 75))
+        var gxPx = [Float](repeating: 0, count: 4)
+        ctx.render(greenExcluded, toBitmap: &gxPx, rowBytes: 16, bounds: CGRect(x: 12, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let greenExcludedSpread = max(gxPx[0], max(gxPx[1], gxPx[2])) - min(gxPx[0], min(gxPx[1], gxPx[2]))
+        #expect(greenExcludedSpread > 1.2)
+
+        // Flat purple patch (no high-contrast luminance edge) must remain saturated.
+        let flatPurple = CIImage(color: CIColor(red: 0.7, green: 0.2, blue: 0.8, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        let flatOut = HDRPipeline.defringe(flatPurple, purple: 1.0, green: 0.0, radius: 0.5)
+        var fpx = [Float](repeating: 0, count: 4)
+        ctx.render(flatOut, toBitmap: &fpx, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(abs(fpx[0] - 0.7) < 0.02 && abs(fpx[1] - 0.2) < 0.02 && abs(fpx[2] - 0.8) < 0.02)
+    }
+
+    @MainActor
+    @Test("ViewerState remembers per-photo zoom scale and pan offset across photo switches")
+    func viewerPerPhotoZoomMemory() {
+        let v = ViewerState()
+        v.frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let idA = UUID(), idB = UUID()
+        let landscape = CGSize(width: 3000, height: 2000)
+        let portrait = CGSize(width: 2000, height: 3000)
+
+        // Photo A: zoom to 200% and pan.
+        v.switchPhoto(to: idA, imageSize: landscape)
+        #expect(v.scale == 1)
+        v.zoom(by: 2.0, at: .zero)
+        v.pan(120, -80)
+        let savedScaleA = v.scale
+        let savedOffsetA = v.offset
+        #expect(abs(savedScaleA - 2.0) < 1e-6)
+        #expect(savedOffsetA.width != 0 || savedOffsetA.height != 0)
+
+        // Switch to unvisited Photo B: resets to default 100% fit.
+        v.switchPhoto(to: idB, imageSize: portrait)
+        #expect(v.scale == 1)
+        #expect(v.offset == .zero)
+
+        // Switch back to Photo A: restores 200% and pan offset.
+        v.switchPhoto(to: idA, imageSize: landscape)
+        #expect(abs(v.scale - savedScaleA) < 1e-6)
+        #expect(abs(v.offset.width - savedOffsetA.width) < 1e-6)
+        #expect(abs(v.offset.height - savedOffsetA.height) < 1e-6)
+
+        // Resetting A clears its saved state.
+        v.reset()
+        v.switchPhoto(to: idB, imageSize: portrait)
+        v.switchPhoto(to: idA, imageSize: landscape)
+        #expect(v.scale == 1)
+        #expect(v.offset == .zero)
+    }
 }

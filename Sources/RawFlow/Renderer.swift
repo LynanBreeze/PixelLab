@@ -794,6 +794,17 @@ actor Renderer {
         if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = p.lensCorrection }
         guard var img = f.outputImage else { return nil }
 
+        if p.defringePurple > 0.001 || p.defringeGreen > 0.001 {
+            img = HDRPipeline.defringe(
+                img,
+                purple: p.defringePurple,
+                green: p.defringeGreen,
+                radius: p.defringeRadius,
+                purpleHue: (p.defringePurpleHueLo, p.defringePurpleHueHi),
+                greenHue: (p.defringeGreenHueLo, p.defringeGreenHueHi)
+            )
+        }
+
         if p.hdr {
             // Fused GPU HDR kernel keeps >1.0 highlight headroom unclamped through
             // tone, saturation/vibrance, curves/levels, selective colour, and knee roll-off.
@@ -917,10 +928,13 @@ actor Renderer {
     /// Average colour (extended sRGB by default, unclamped) of a small patch of the
     /// rendered image at a normalized point (top-left origin).
     private func sample(_ f: CIRAWFilter, _ p: Params, at pt: CGPoint,
-                        space: CFString = CGColorSpace.extendedSRGB) -> SIMD3<Double>? {
+                        space: CFString = CGColorSpace.extendedSRGB,
+                        patchSize: CGFloat = 7) -> SIMD3<Double>? {
         guard let img = build(f, p) else { return nil }
         let e = img.extent
-        let r = CGRect(x: e.minX + pt.x * e.width - 3, y: e.minY + (1 - pt.y) * e.height - 3, width: 7, height: 7)
+        let half = (patchSize - 1) / 2
+        let r = CGRect(x: e.minX + pt.x * e.width - half, y: e.minY + (1 - pt.y) * e.height - half,
+                       width: patchSize, height: patchSize)
         let avg = CIFilter.areaAverage()
         avg.inputImage = img
         avg.extent = r.intersection(e)
@@ -934,9 +948,15 @@ actor Renderer {
     /// sRGB colour at `pt` as the curve / selective colour stage receives it.
     /// `.curve(.rgb)`: after the per-channel curves, before the RGB curve.
     /// `.curve(ch)` and selective modes: before every curve and selective change.
+    /// `.defringe`: tight 3×3 sample in extended linear Display P3 before defringe.
     func probe(url: URL, params: Params, at pt: CGPoint, mode: DropperMode) -> SIMD3<Double>? {
         guard let f = previewFilter(url) else { return nil }
         var p = params
+        if mode == .defringe {
+            p.defringePurple = 0
+            p.defringeGreen = 0
+            return sample(f, p, at: pt, space: CGColorSpace.extendedLinearDisplayP3, patchSize: 3)
+        }
         if case .tone = mode { return sample(f, p, at: pt, space: CGColorSpace.extendedSRGB) }
         p.grade.selective = Array(repeating: HSLAdjust(), count: 6)
         p.grade.curves[0] = CurvePoint.identity

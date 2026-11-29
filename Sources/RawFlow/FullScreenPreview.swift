@@ -109,7 +109,9 @@ struct FullScreenPreviewView: View {
                     }
                 }
                 .onChange(of: item.id, initial: true) {
-                    viewer.reset()
+                    let targetSize = item.preview.map { CGSize(width: $0.width, height: $0.height) }
+                        ?? item.thumbnail?.size
+                    viewer.switchPhoto(to: item.id, imageSize: targetSize)
                     if item.preview == nil { RenderService.shared.render([item]) }
                 }
                 .onChange(of: item.preview.map { CGSize(width: $0.width, height: $0.height) }

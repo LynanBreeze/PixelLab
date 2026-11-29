@@ -207,6 +207,16 @@ struct ExportWindow: View {
         if !files.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(files) }
     }
 
+    /// Runs PhotoKit's change block outside `@MainActor` so PhotoKit's internal
+    /// background serial queue does not trip Swift 6's MainActor executor assertion.
+    private nonisolated static func saveFilesToPhotos(_ files: [URL]) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            for f in files {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: f, options: nil)
+            }
+        }
+    }
+
     func addToPhotos() async {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
@@ -215,11 +225,7 @@ struct ExportWindow: View {
         }
         let files = await renderTemp()
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                for f in files {
-                    PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: f, options: nil)
-                }
-            }
+            try await Self.saveFilesToPhotos(files)
             result = L("已添加 %d 张到「照片」", files.count)
         } catch {
             result = L("添加到照片失败：%@", error.localizedDescription)

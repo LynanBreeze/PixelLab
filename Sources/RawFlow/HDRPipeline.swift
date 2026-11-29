@@ -19,6 +19,30 @@ enum HDRPipeline {
         return img
     }
 
+    /// Removes purple/magenta and green axial chromatic aberration along high-contrast edges
+    /// within configurable hue ranges while preserving flat subjects and HDR luminance.
+    static func defringe(_ img: CIImage, purple: Double, green: Double, radius: Double,
+                         purpleHue: (Double, Double) = (240, 350),
+                         greenHue: (Double, Double) = (75, 175)) -> CIImage {
+        guard purple > 0.001 || green > 0.001 else { return img }
+        let radiusPx = max(2, min(6, Int((1.5 + min(1.0, max(0.0, radius)) * 4.5).rounded())))
+        let pLo = min(purpleHue.0, purpleHue.1), pHi = max(purpleHue.0, purpleHue.1)
+        let gLo = min(greenHue.0, greenHue.1), gHi = max(greenHue.0, greenHue.1)
+        let args: [String: Any] = [
+            "purple": Float(min(1.0, max(0.0, purple))),
+            "green": Float(min(1.0, max(0.0, green))),
+            "pLo": Float(pLo),
+            "pHi": Float(pHi),
+            "gLo": Float(gLo),
+            "gHi": Float(gHi),
+            "radiusPx": radiusPx,
+        ]
+        if let res = try? DefringeKernel.apply(withExtent: img.extent, inputs: [img.clampedToExtent()], arguments: args) {
+            return res
+        }
+        return img
+    }
+
     /// Maps an extended-linear HDR image to SDR `[0, 1]` using Apple's system tone mapper.
     static func toneMapToSDR(_ img: CIImage, ctx: CIContext) -> CIImage {
         let tagged = ctx.calculateHDRStats(for: img) ?? img
@@ -441,6 +465,169 @@ private final class HDRGradeKernel: CIImageProcessorKernel {
         }
 
         outTex.write(float4(rgb, px.a), gid);
+    }
+    """
+}
+
+private struct DefringeUniforms {
+    var purple: Float
+    var green: Float
+    var pLo: Float
+    var pHi: Float
+    var gLo: Float
+    var gHi: Float
+    var radius: Int32
+    var dx: Int32
+    var dy: Int32
+    var pad0: Int32 = 0
+}
+
+private final class DefringeKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "defringe") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        let r = CGFloat(arguments?["radiusPx"] as? Int ?? 3)
+        return outputRect.insetBy(dx: -r, dy: -r)
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inp = inputs?.first,
+              let inTex = inp.metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        let purple = arguments?["purple"] as? Float ?? 0
+        let green = arguments?["green"] as? Float ?? 0
+        let pLo = arguments?["pLo"] as? Float ?? 240
+        let pHi = arguments?["pHi"] as? Float ?? 350
+        let gLo = arguments?["gLo"] as? Float ?? 75
+        let gHi = arguments?["gHi"] as? Float ?? 175
+        let radius = Int32(arguments?["radiusPx"] as? Int ?? 3)
+        let dx = Int32((output.region.minX - inp.region.minX).rounded())
+        let dy = Int32((inp.region.maxY - output.region.maxY).rounded())
+
+        var uniforms = DefringeUniforms(purple: purple, green: green, pLo: pLo, pHi: pHi, gLo: gLo, gHi: gHi, radius: radius, dx: dx, dy: dy)
+        enc.setComputePipelineState(pso)
+        enc.setTexture(inTex, index: 0)
+        enc.setTexture(outTex, index: 1)
+        enc.setBytes(&uniforms, length: MemoryLayout<DefringeUniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct DefringeUniforms {
+        float purple;
+        float green;
+        float pLo;
+        float pHi;
+        float gLo;
+        float gHi;
+        int radius;
+        int dx;
+        int dy;
+        int pad0;
+    };
+
+    inline float logLuma(float3 rgb) {
+        float y = max(0.0f, dot(max(rgb, 0.0f), float3(0.2126f, 0.7152f, 0.0722f)));
+        return log2(1.0f + y * 4.0f);
+    }
+
+    inline float hueRangeMask(float h, float lo, float hi, float feather) {
+        if (h >= lo && h <= hi) return 1.0f;
+        float dLo = fabs(h - lo);
+        dLo = min(dLo, 360.0f - dLo);
+        float dHi = fabs(h - hi);
+        dHi = min(dHi, 360.0f - dHi);
+        float d = min(dLo, dHi);
+        if (d >= feather) return 0.0f;
+        return 0.5f * (1.0f + cos(3.14159265f * d / feather));
+    }
+
+    kernel void defringe(
+        texture2d<float, access::read> inTex [[texture(0)]],
+        texture2d<float, access::write> outTex [[texture(1)]],
+        constant DefringeUniforms& u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        int2 maxCoord = int2(int(inTex.get_width()) - 1, int(inTex.get_height()) - 1);
+        int2 cCoord = clamp(int2(int(gid.x) + u.dx, int(gid.y) + u.dy), int2(0), maxCoord);
+        float4 px = inTex.read(uint2(cCoord));
+        float3 rgb = px.rgb;
+
+        float3 pos = max(rgb, 0.0f);
+        float mx = max(pos.r, max(pos.g, pos.b));
+        float mn = min(pos.r, min(pos.g, pos.b));
+        float delta = mx - mn;
+        float sat = mx > 1e-5f ? (delta / mx) : 0.0f;
+
+        if (sat < 0.06f || mx < 1e-4f) {
+            outTex.write(px, gid);
+            return;
+        }
+
+        float h = 0.0f;
+        if (delta > 1e-6f) {
+            if (mx == pos.r) h = fmod((pos.g - pos.b) / delta, 6.0f);
+            else if (mx == pos.g) h = (pos.b - pos.r) / delta + 2.0f;
+            else h = (pos.r - pos.g) / delta + 4.0f;
+            h *= 60.0f;
+            if (h < 0.0f) h += 360.0f;
+        }
+
+        float pBell = u.purple > 0.001f ? (hueRangeMask(h, u.pLo, u.pHi, 16.0f) * u.purple) : 0.0f;
+        float gBell = u.green  > 0.001f ? (hueRangeMask(h, u.gLo, u.gHi, 16.0f) * u.green)  : 0.0f;
+        float chromaMask = max(pBell, gBell) * smoothstep(0.06f, 0.32f, sat);
+
+        if (chromaMask < 1e-4f) {
+            outTex.write(px, gid);
+            return;
+        }
+
+        float cL = logLuma(rgb);
+        float lMin = cL, lMax = cL;
+        int r = max(1, u.radius);
+        int r2 = max(1, r / 2);
+        const int2 offsets[12] = {
+            int2( r,  0), int2(-r,  0), int2( 0,  r), int2( 0, -r),
+            int2( r,  r), int2(-r,  r), int2( r, -r), int2(-r, -r),
+            int2( r2, 0), int2(-r2, 0), int2( 0, r2), int2( 0, -r2)
+        };
+        for (int i = 0; i < 12; ++i) {
+            int2 sc = clamp(cCoord + offsets[i], int2(0), maxCoord);
+            float nl = logLuma(inTex.read(uint2(sc)).rgb);
+            lMin = min(lMin, nl);
+            lMax = max(lMax, nl);
+        }
+
+        float edgeWeight = smoothstep(0.32f, 1.25f, lMax - lMin) * smoothstep(0.35f, 0.85f, lMax);
+        float strength = clamp(chromaMask * edgeWeight, 0.0f, 1.0f);
+        float y = max(0.0f, dot(pos, float3(0.2126f, 0.7152f, 0.0722f)));
+        float3 neutral = float3(y);
+        float3 outRGB = mix(rgb, neutral, strength);
+        outTex.write(float4(outRGB, px.a), gid);
     }
     """
 }

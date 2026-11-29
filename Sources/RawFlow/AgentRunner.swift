@@ -14,6 +14,11 @@ enum AgentRunner {
         ("saturation", \.saturation, -1...1), ("vibrance", \.vibrance, -1...1),
         ("sharpness", \.sharpness, 0...1), ("detail", \.detail, 0...1),
         ("luminanceNR", \.luminanceNR, 0...1), ("colorNR", \.colorNR, 0...1), ("moire", \.moire, 0...1),
+        ("defringePurple", \.defringePurple, 0...1),
+        ("defringePurpleHueLo", \.defringePurpleHueLo, 200...360), ("defringePurpleHueHi", \.defringePurpleHueHi, 200...360),
+        ("defringeGreen", \.defringeGreen, 0...1),
+        ("defringeGreenHueLo", \.defringeGreenHueLo, 40...200), ("defringeGreenHueHi", \.defringeGreenHueHi, 40...200),
+        ("defringeRadius", \.defringeRadius, 0...1),
         ("grainAmount", \.grainAmount, 0...1), ("grainSize", \.grainSize, 0...1),
         ("grainRoughness", \.grainRoughness, 0...1),
         ("straighten", \.straighten, -15...15), ("vignette", \.vignette, -1...1),
@@ -368,7 +373,7 @@ enum AgentRunner {
         case "curves": p.grade.curves = ColorGrade().curves
         case "levels": p.grade.levels = ColorGrade().levels
         case "selective": p.grade.selective = ColorGrade().selective
-        case "detail": copy([\.sharpness, \.detail, \.luminanceNR, \.colorNR, \.moire, \.grainAmount, \.grainSize, \.grainRoughness])
+        case "detail": copy([\.sharpness, \.detail, \.luminanceNR, \.colorNR, \.moire, \.defringePurple, \.defringePurpleHueLo, \.defringePurpleHueHi, \.defringeGreen, \.defringeGreenHueLo, \.defringeGreenHueHi, \.defringeRadius, \.grainAmount, \.grainSize, \.grainRoughness])
         case "transform":
             p.quarterTurns = d.quarterTurns; p.flipH = d.flipH; p.straighten = d.straighten
             p.guides = d.guides; p.crop = d.crop; p.aspect = d.aspect

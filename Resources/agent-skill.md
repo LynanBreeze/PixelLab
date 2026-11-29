@@ -32,8 +32,8 @@ You only edit selected photos unless you first `select` others.
 
 | key | range | meaning |
 |---|---|---|
-| hdr | true/false | enable HDR grading & EDR highlight headroom |
-| hdrHeadroom | 0…4 EV | highlight ceiling above SDR white (default 2.0) |
+| hdr | true/false | enable native HDR grading & EDR highlight headroom (Extended Linear Display P3) |
+| hdrHeadroom | 0…4 EV | highlight ceiling above SDR white (default 2.0; use 3.0…4.0 to unlock full HDR color volume) |
 | exposure | -5…5 EV | 0 = as shot |
 | contrast | -1…1 | |
 | boost | 0…1 | RAW base tone curve strength, 1 = default camera look, 0 = flat/log-like |
@@ -44,6 +44,10 @@ You only edit selected photos unless you first `select` others.
 | sharpness / detail | 0…1 | |
 | luminanceNR / colorNR | 0…1 | noise reduction |
 | moire | 0…1 | moiré reduction |
+| defringePurple / defringeGreen | 0…1 | remove purple/magenta or green chromatic aberration along high-contrast edges |
+| defringePurpleHueLo / defringePurpleHueHi | 200…360 ° | purple fringe hue band (default 240…350) |
+| defringeGreenHueLo / defringeGreenHueHi | 40…200 ° | green fringe hue band (default 75…175) |
+| defringeRadius | 0…1 | edge detection radius for defringe (default 0.4) |
 | grainAmount / grainSize / grainRoughness | 0…1 | film grain (size default 0.3, roughness 0.5) |
 | vignette | -1…1 | − darkens edges |
 | straighten | -15…15 ° | rotation for levelling, + = counter-clockwise |
@@ -119,4 +123,9 @@ the eyedropper, freehand crop dragging, and importing files. Tell the user where
 - "暖一点" ≈ temperature +300…600 K; "冷一点" the reverse. "胶片感" = lifted blacks via curve, slight fade, grain 0.2–0.35, gentle saturation drop.
 - "电影感" = teal_orange or curves with teal shadows / warm highlights, vignette −0.2, maybe crop 2.39:1.
 - Keep different photos consistent: when asked to match, give per-photo `set` actions with different values.
-- For HDR scenes (sunlit sky, neon, speculars), turn on `"hdr":true` with `"hdrHeadroom":2.0` (up to `3.0…4.0` for extreme highlights) and pull `highlights` slightly negative (`-0.2…-0.5`) to preserve colour in bright peaks; toggle `"sdrProof":true` if the user asks to check how the SDR/Gain Map base rendition looks.
+- **HDR grading — actively use the full HDR color volume & true-to-life luminance (do NOT grade HDR with SDR habits):**
+  - Be proactive about enabling `"hdr":true` with generous `"hdrHeadroom"` (`3.0…4.0 EV`) for sunlit scenes, skies, clouds, water reflections, backlit portraits, golden hour, night/neon, or whenever the user asks for HDR, realistic light, or luminous depth.
+  - **Do NOT pull `highlights` negative by default in HDR.** Pulling `highlights` down (`-0.2…-0.5`) is an SDR workaround that crushes real-world brightness and wastes HDR headroom, making bright light look dull/grey. Because PixelLab's GPU HDR pipeline stays unclamped in Extended Linear Display P3, keep `highlights` neutral to **positive** (`0.0…+0.45`) and `whites` positive (`+0.10…+0.40`) so bright peaks genuinely shine above SDR white (`+1.5…+3.5 EV`) with full saturation and color volume.
+  - Use the **HDR curve zone (`1.0…1.5`)** proactively: anchor shadows/midtones naturally in `0…1.0`, then lift `1.0…1.5` (e.g. `[1.0, 1.03], [1.25, 1.32], [1.5, 1.48]`) to expand specular sparkle and true light-source luminance into the EDR range.
+  - Check `hdr_peak_ev` and `hdr_pixels` in the context: if `hdr=true` but `hdr_peak_ev < +1.2` or `hdr_pixels` is very low (`< 2%`), the HDR volume is under-utilized — raise `hdrHeadroom`, `whites`/`highlights`, `exposure`, or the `> 1.0` curve segment to restore real brightness. Only pull `highlights` slightly negative (`-0.1…-0.25`) if bright peaks are genuinely clipping against the headroom ceiling.
+  - Toggle `"sdrProof":true` only if the user asks to inspect the SDR/Gain Map base rendition.

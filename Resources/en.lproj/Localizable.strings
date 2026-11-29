@@ -296,3 +296,15 @@
 "全屏预览" = "Full-Screen Preview";
 "退出全屏预览" = "Exit Full-Screen Preview";
 "↑↓ 切换 · 空格 / Esc 退出" = "↑↓ Navigate · Space / Esc to Exit";
+"去边" = "Defringe";
+"去紫边" = "Purple Amount";
+"去绿边" = "Green Amount";
+"边缘范围" = "Edge Range";
+"紫边色度" = "Purple Hue";
+"绿边色度" = "Green Hue";
+"去边采样" = "Defringe";
+"点击照片上的紫边或绿边进行采样，左右拖动可微调去边强度" = "Click a purple or green fringe on the photo to sample its hue; drag left/right to adjust amount";
+"已采样紫边 %.0f°" = "Sampled purple fringe %.0f°";
+"已采样绿边 %.0f°" = "Sampled green fringe %.0f°";
+"此处不是彩色边缘，请点击紫边或绿边" = "Not a colored fringe — click a purple or green edge";
+"此处色相不在紫边/绿边范围内" = "Sampled hue is outside purple/green fringe range";

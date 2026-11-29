@@ -26,6 +26,13 @@ struct Params: Equatable, Sendable, Codable {
     var luminanceNR = 0.0
     var colorNR = 0.0
     var moire = 0.0
+    var defringePurple = 0.0
+    var defringePurpleHueLo = 240.0
+    var defringePurpleHueHi = 350.0
+    var defringeGreen = 0.0
+    var defringeGreenHueLo = 75.0
+    var defringeGreenHueHi = 175.0
+    var defringeRadius = 0.4
     var grainAmount = 0.0
     var grainSize = 0.3
     var grainRoughness = 0.5

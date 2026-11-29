@@ -21,13 +21,14 @@ enum LibraryView: String { case grid, list }
 
 /// Groups that have an eyedropper, and what their eyedropper can change.
 enum DropperGroup: Equatable {
-    case exposure, curves, selective, whiteBalance
+    case exposure, curves, selective, whiteBalance, defringe
     var modes: [DropperMode] {
         switch self {
         case .exposure: ToneTarget.allCases.map { .tone($0) }
         case .curves: [.curve(.rgb), .curve(.red), .curve(.green), .curve(.blue)]
         case .selective: [.hue, .saturation, .luminance]
         case .whiteBalance: [.neutral]
+        case .defringe: [.defringe]
         }
     }
 }
@@ -54,13 +55,14 @@ enum ToneTarget: CaseIterable, Hashable {
 }
 
 enum DropperMode: Hashable {
-    case tone(ToneTarget), curve(Channel), hue, saturation, luminance, neutral
+    case tone(ToneTarget), curve(Channel), hue, saturation, luminance, neutral, defringe
     var group: DropperGroup {
         switch self {
         case .tone: .exposure
         case .curve: .curves
         case .hue, .saturation, .luminance: .selective
         case .neutral: .whiteBalance
+        case .defringe: .defringe
         }
     }
     var label: String {
@@ -71,6 +73,7 @@ enum DropperMode: Hashable {
         case .saturation: L("饱和度")
         case .luminance: L("明度")
         case .neutral: L("中性灰")
+        case .defringe: L("去边采样")
         }
     }
     var hint: String {
@@ -80,6 +83,7 @@ enum DropperMode: Hashable {
         case .curve: L("按住照片上的位置左右拖动，调整这个亮度在曲线上的值")
         case .hue, .saturation, .luminance: L("按住照片上的颜色左右拖动，调整这类颜色")
         case .neutral: L("点一下照片里应当是灰色或白色的地方")
+        case .defringe: L("点击照片上的紫边或绿边进行采样，左右拖动可微调去边强度")
         }
     }
 }

@@ -114,6 +114,19 @@ struct ToolPanel: View {
                 SliderRow(L("亮度降噪"), \.luminanceNR, 0...1, fmt: "%.2f", centered: false)
                 SliderRow(L("色彩降噪"), \.colorNR, 0...1, fmt: "%.2f", centered: false)
                 SliderRow(L("摩尔纹"), \.moire, 0...1, fmt: "%.2f", centered: false)
+                SectionHeader(title: L("去边"), icon: "camera.filters", dropper: .defringe) {
+                    model.resetGroup([
+                        \.defringePurple, \.defringePurpleHueLo, \.defringePurpleHueHi,
+                        \.defringeGreen, \.defringeGreenHueLo, \.defringeGreenHueHi,
+                        \.defringeRadius,
+                    ])
+                }
+                .padding(.top, 10)
+                SliderRow(L("去紫边"), \.defringePurple, 0...1, fmt: "%.2f", centered: false)
+                HueRangeSlider(label: L("紫边色度"), loKey: \.defringePurpleHueLo, hiKey: \.defringePurpleHueHi, domain: 200...360)
+                SliderRow(L("去绿边"), \.defringeGreen, 0...1, fmt: "%.2f", centered: false)
+                HueRangeSlider(label: L("绿边色度"), loKey: \.defringeGreenHueLo, hiKey: \.defringeGreenHueHi, domain: 40...200)
+                SliderRow(L("边缘范围"), \.defringeRadius, 0...1, fmt: "%.2f", centered: false)
                 SectionHeader(title: L("颗粒"), icon: "aqi.medium") { model.resetGroup([\.grainAmount, \.grainSize, \.grainRoughness]) }.padding(.top, 10)
                 SliderRow(L("数量"), \.grainAmount, 0...1, fmt: "%.2f", centered: false)
                 SliderRow(L("大小"), \.grainSize, 0...1, fmt: "%.2f", centered: false)
@@ -149,6 +162,136 @@ struct SliderRow: View {
                                  set: { model.set(key, $0) }),
                   range: range, gradient: gradient, centered: centered, fmt: fmt, unit: unit,
                   onReset: { model.reset(key) })
+    }
+}
+
+/// Dual-thumb spectrum range slider for selecting a hue band (e.g. purple/green defringe).
+struct HueRangeSlider: View {
+    @Environment(AppModel.self) var model
+    let label: String
+    let loKey: WritableKeyPath<Params, Double>
+    let hiKey: WritableKeyPath<Params, Double>
+    let domain: ClosedRange<Double>
+    var minSpan: Double = 10
+
+    private enum DragTarget { case lo, hi, band(startLo: Double, startHi: Double) }
+    @State private var dragTarget: DragTarget?
+    @State private var hovering = false
+
+    private var lo: Double {
+        let v = model.primarySelection?.params[keyPath: loKey] ?? domain.lowerBound
+        return min(domain.upperBound - minSpan, max(domain.lowerBound, v))
+    }
+
+    private var hi: Double {
+        let v = model.primarySelection?.params[keyPath: hiKey] ?? domain.upperBound
+        return max(lo + minSpan, min(domain.upperBound, v))
+    }
+
+    private var spectrumColors: [Color] {
+        let steps = 8
+        let span = domain.upperBound - domain.lowerBound
+        return (0...steps).map { i in
+            let deg = domain.lowerBound + span * Double(i) / Double(steps)
+            let h = deg.truncatingRemainder(dividingBy: 360) / 360
+            return Color(hue: h < 0 ? h + 1 : h, saturation: 0.85, brightness: 0.92)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            bar
+            Button { model.resetGroup([loKey, hiKey]) } label: { ResetGlyph().frame(height: 30) }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .opacity(hovering ? 1 : 0)
+                .help(L("恢复默认"))
+        }
+        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
+    }
+
+    private var bar: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let span = domain.upperBound - domain.lowerBound
+            let tLo = (lo - domain.lowerBound) / span
+            let tHi = (hi - domain.lowerBound) / span
+            let xLo = tLo * w
+            let xHi = tHi * w
+
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(LinearGradient(colors: spectrumColors.map { $0.opacity(0.42) },
+                                         startPoint: .leading, endPoint: .trailing))
+                // Dim outside selected band
+                Rectangle().fill(.black.opacity(0.58))
+                    .frame(width: max(0, xLo))
+                Rectangle().fill(.black.opacity(0.58))
+                    .frame(width: max(0, w - xHi))
+                    .offset(x: xHi)
+                // Active band top/bottom highlight
+                Rectangle().fill(.white.opacity(0.10))
+                    .frame(width: max(0, xHi - xLo))
+                    .offset(x: xLo)
+                // Left & right handles
+                Capsule().fill(.white.opacity(0.92))
+                    .frame(width: 3, height: 22)
+                    .offset(x: min(w - 3, max(0, xLo - 1.5)))
+                Capsule().fill(.white.opacity(0.92))
+                    .frame(width: 3, height: 22)
+                    .offset(x: min(w - 3, max(0, xHi - 1.5)))
+                HStack {
+                    Text(label)
+                    Spacer()
+                    Text(String(format: "%.0f° – %.0f°", lo, hi))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    let curLo = lo, curHi = hi
+                    if dragTarget == nil {
+                        let sx = v.startLocation.x
+                        let dLo = abs(sx - xLo), dHi = abs(sx - xHi)
+                        let grabThreshold: CGFloat = 14
+                        if dLo <= grabThreshold && dLo <= dHi {
+                            dragTarget = .lo
+                        } else if dHi <= grabThreshold {
+                            dragTarget = .hi
+                        } else if sx > xLo && sx < xHi {
+                            dragTarget = .band(startLo: curLo, startHi: curHi)
+                        } else {
+                            dragTarget = dLo < dHi ? .lo : .hi
+                        }
+                    }
+                    let degAtX = domain.lowerBound + Double(min(w, max(0, v.location.x)) / w) * span
+                    switch dragTarget {
+                    case .lo:
+                        let newLo = min(curHi - minSpan, max(domain.lowerBound, degAtX))
+                        model.mutate(coalesce: "hueRange") { $0[keyPath: loKey] = newLo }
+                    case .hi:
+                        let newHi = max(curLo + minSpan, min(domain.upperBound, degAtX))
+                        model.mutate(coalesce: "hueRange") { $0[keyPath: hiKey] = newHi }
+                    case .band(let startLo, let startHi):
+                        let delta = Double(v.translation.width / w) * span
+                        let width = startHi - startLo
+                        let newLo = min(domain.upperBound - width, max(domain.lowerBound, startLo + delta))
+                        model.mutate(coalesce: "hueRange") {
+                            $0[keyPath: loKey] = newLo
+                            $0[keyPath: hiKey] = newLo + width
+                        }
+                    case nil:
+                        break
+                    }
+                }
+                .onEnded { _ in dragTarget = nil })
+            .onTapGesture(count: 2) { model.resetGroup([loKey, hiKey]) }
+        }
+        .frame(height: 30)
     }
 }
 

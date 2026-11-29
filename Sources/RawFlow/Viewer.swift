@@ -12,7 +12,43 @@ final class ViewerState {
     /// Pixel size of the photo shown, for aspect-fit math.
     var imageSize: CGSize = CGSize(width: 3, height: 2)
 
-    func reset() { scale = 1; offset = .zero }
+    struct PhotoViewState: Equatable {
+        var scale: CGFloat
+        var offset: CGSize
+    }
+
+    private var savedStates: [UUID: PhotoViewState] = [:]
+    private var currentPhotoID: UUID?
+
+    func reset() {
+        scale = 1
+        offset = .zero
+        if let id = currentPhotoID { savedStates.removeValue(forKey: id) }
+    }
+
+    /// Saves the current photo's zoom/pan state and restores the target photo's
+    /// previously viewed zoom/pan state (or default fit 100% if unvisited).
+    func switchPhoto(to id: UUID?, imageSize newSize: CGSize? = nil) {
+        if let prev = currentPhotoID, prev != id {
+            if scale > 1.001 || offset != .zero {
+                savedStates[prev] = PhotoViewState(scale: scale, offset: offset)
+            } else {
+                savedStates.removeValue(forKey: prev)
+            }
+        }
+        let changed = currentPhotoID != id
+        currentPhotoID = id
+        if let s = newSize, s.width > 0, s.height > 0 { imageSize = s }
+        guard changed else { clamp(); return }
+        if let id, let state = savedStates[id] {
+            scale = state.scale
+            offset = state.offset
+            clamp()
+        } else {
+            scale = 1
+            offset = .zero
+        }
+    }
 
     /// Image size at scale 1, aspect-fit inside the viewport.
     var fitted: CGSize {
@@ -129,8 +165,11 @@ struct Viewer: View {
             }
         }
         .onChange(of: model.selection, initial: true) {
-            // Zoom and position carry over to the next photo.
-            viewer.clamp()
+            // Remember each photo's own zoom scale and pan offset across switches.
+            let target = model.selection.count == 1 ? model.primarySelection : nil
+            let targetSize = target?.preview.map { CGSize(width: $0.width, height: $0.height) }
+                ?? target?.thumbnail?.size
+            viewer.switchPhoto(to: target?.id, imageSize: targetSize)
             RenderService.shared.render(model.selectedItems.filter { $0.preview == nil })
         }
     }
