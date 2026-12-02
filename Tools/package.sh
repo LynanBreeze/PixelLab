@@ -2,7 +2,13 @@
 # Builds a release PixelLab.app and wraps it in a drag-to-install DMG.
 set -e
 cd "$(dirname "$0")/.."
-export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer
+if [ -z "$DEVELOPER_DIR" ]; then
+    if [ -d /Applications/Xcode.app/Contents/Developer ]; then
+        export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    else
+        export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer
+    fi
+fi
 swift build -c release
 
 # PUBLIC=1 Tools/package.sh builds a copy without the bundled API, for public release.
