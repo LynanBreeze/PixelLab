@@ -114,6 +114,8 @@ final class AppModel {
     var sdrProof = false
     var displayHeadroomEV: Double = 0
     var displayPotentialEV: Double = 0
+    /// Incremented when returning from background so SwiftUI nudges EDR headroom.
+    var edrRefreshTick = 0
     var showInfo = UserDefaults.standard.bool(forKey: "overlay.info") {
         didSet { UserDefaults.standard.set(showInfo, forKey: "overlay.info") }
     }
@@ -420,7 +422,19 @@ final class AppModel {
                 },
                 nc.addObserver(forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.refreshDisplayEDR() }
-                }
+                },
+                nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.refreshDisplayEDR()
+                        if self.selectedItems.contains(where: \.params.hdr) {
+                            self.edrRefreshTick &+= 1
+                        }
+                    }
+                },
+                nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshDisplayEDR() }
+                },
             ]
         }
         guard keyMonitor == nil else { return }

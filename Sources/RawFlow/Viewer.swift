@@ -326,6 +326,7 @@ struct ZoomedPhoto: View {
             let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
             let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
             PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof)
+                .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)
                 .allowsHitTesting(false)
