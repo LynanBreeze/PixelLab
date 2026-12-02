@@ -22,7 +22,15 @@ struct LibraryScrollRequest: Equatable {
 @MainActor
 final class AppModel {
     var images: [ImageItem] = []
-    var selection: Set<UUID> = []
+    var selection: Set<UUID> = [] {
+        didSet {
+            guard selection != oldValue else { return }
+            selectedHealSpotID = nil
+            if tab == .heal {
+                switchTab(.exposure)
+            }
+        }
+    }
     var libraryView: LibraryView = .grid
 
     var tab: ToolTab = .exposure
