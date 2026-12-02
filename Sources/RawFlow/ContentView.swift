@@ -22,6 +22,7 @@ struct ContentView: View {
             CropOverlay()
             PerspectiveOverlay()
             DropperOverlay()
+            HealOverlay()
         }
         .coordinateSpace(name: "root")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in lastResize = .now }

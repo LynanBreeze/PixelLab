@@ -138,6 +138,8 @@ struct ToolPanel: View {
                 TransformControls()
             case .gainMap:
                 GainMapControls()
+            case .heal:
+                HealControls()
             }
         }
     }
@@ -637,5 +639,148 @@ struct GainMapCurveEditor: View {
             )
         }
         .frame(height: 170)
+    }
+}
+
+/// Non-destructive Heal / Dust Removal panel (Poisson seamless healing + Clone stamp).
+struct HealControls: View {
+    @Environment(AppModel.self) var model
+
+    private var spots: [HealSpot] { model.primarySelection?.params.healSpots ?? [] }
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: L("修补与除尘"), icon: "bandage") {
+                model.mutate { $0.healSpots = [] }
+                model.selectedHealSpotID = nil
+            }
+
+            Picker("", selection: Binding(
+                get: { model.healMode },
+                set: { m in
+                    model.healMode = m
+                    updateSelected { $0.mode = m }
+                }
+            )) {
+                ForEach(HealMode.allCases) { m in
+                    Text(m.label).tag(m)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            BarSlider(
+                label: L("大小"),
+                value: Binding(
+                    get: { model.healRadius * 100 },
+                    set: { v in
+                        let r = v / 100
+                        model.healRadius = r
+                        updateSelected(coalesce: "heal.radius") { $0.radius = r }
+                    }
+                ),
+                range: 0.3...15.0,
+                centered: false,
+                fmt: "%.1f",
+                unit: "%",
+                resetValue: 1.8,
+                onReset: {
+                    model.healRadius = 0.018
+                    updateSelected { $0.radius = 0.018 }
+                }
+            )
+
+            BarSlider(
+                label: L("羽化"),
+                value: Binding(
+                    get: { model.healFeather },
+                    set: { v in
+                        model.healFeather = v
+                        updateSelected(coalesce: "heal.feather") { $0.feather = v }
+                    }
+                ),
+                range: 0...1,
+                centered: false,
+                fmt: "%.2f",
+                resetValue: 0.45,
+                onReset: {
+                    model.healFeather = 0.45
+                    updateSelected { $0.feather = 0.45 }
+                }
+            )
+
+            BarSlider(
+                label: L("不透明度"),
+                value: Binding(
+                    get: { model.healOpacity },
+                    set: { v in
+                        model.healOpacity = v
+                        updateSelected(coalesce: "heal.opacity") { $0.opacity = v }
+                    }
+                ),
+                range: 0...1,
+                centered: false,
+                fmt: "%.2f",
+                resetValue: 1.0,
+                onReset: {
+                    model.healOpacity = 1.0
+                    updateSelected { $0.opacity = 1.0 }
+                }
+            )
+
+            Divider().padding(.vertical, 6)
+
+            Toggle(L("显尘视图"), isOn: Binding(
+                get: { model.visualizeSpots },
+                set: { model.setVisualizeSpots($0) }
+            ))
+            .toggleStyle(.switch)
+
+            Toggle(L("显示标记"), isOn: $model.showHealPins)
+                .toggleStyle(.switch)
+
+            HStack {
+                Text(L("已修补 %d 处", spots.count))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if model.selectedHealSpotID != nil {
+                    Button(L("删除选中")) { model.deleteSelectedHealSpot() }
+                        .buttonStyle(.glass)
+                }
+            }
+            .padding(.top, 4)
+
+            if !spots.isEmpty {
+                HStack {
+                    Button(L("撤掉上一处")) {
+                        model.mutate { if !$0.healSpots.isEmpty { $0.healSpots.removeLast() } }
+                        model.selectedHealSpotID = model.primarySelection?.params.healSpots.last?.id
+                    }
+                    Spacer()
+                    Button(L("全部清除")) {
+                        model.mutate { $0.healSpots = [] }
+                        model.selectedHealSpotID = nil
+                    }
+                }
+                .buttonStyle(.glass)
+            }
+
+            Text(L("点击照片去除污点 · 拖动圆圈调整目标或取样源 · [ / ] 缩放画笔 · ⌥ 拖动画布"))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+        }
+    }
+
+    private func updateSelected(coalesce: AnyHashable? = nil, _ f: @escaping (inout HealSpot) -> Void) {
+        guard let id = model.selectedHealSpotID else { return }
+        model.mutate(coalesce: coalesce) { p in
+            if let idx = p.healSpots.firstIndex(where: { $0.id == id }) {
+                f(&p.healSpots[idx])
+            }
+        }
     }
 }

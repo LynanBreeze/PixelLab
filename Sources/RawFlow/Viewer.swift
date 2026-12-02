@@ -179,7 +179,7 @@ struct Viewer: View {
             ZStack {
                 // The photo itself is drawn by ZoomedPhoto at window level.
                 // Zoom/pan is off while cropping so the crop box maps 1:1.
-                if !model.transformEditing && !model.dropperActive { GestureCatcher(viewer: viewer) }
+                if !model.transformEditing && !model.dropperActive && !model.healEditing { GestureCatcher(viewer: viewer) }
                 if model.compareOn { CompareHandle(width: geo.size.width) }
                 overlayInfo(item)
             }
@@ -217,7 +217,9 @@ struct Viewer: View {
                     tag("\(Int(viewer.scale * 100))%")
                 }
                 Spacer()
-                if item.params.hdr {
+                if model.visualizeSpots {
+                    tag(L("显尘视图"))
+                } else if item.params.hdr {
                     if model.showGainMapMask {
                         tag(L("Gain Map 灰度视图"))
                     } else if model.sdrProof {
@@ -327,7 +329,7 @@ struct ZoomedPhoto: View {
             let f = viewer.fitted
             let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
             let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
-            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask)
+            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots)
                 .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)

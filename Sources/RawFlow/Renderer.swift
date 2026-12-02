@@ -87,8 +87,18 @@ actor Renderer {
     }
 
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
-                 sdrProof: Bool = false, gainMapMask: Bool = false) -> Rendered? {
+                 sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false) -> Rendered? {
         guard let f = previewFilter(url) else { return nil }
+        if visualizeSpots {
+            var vizParams = params
+            if f.isLocalToneMapSupported { vizParams.hdr = false }
+            guard let img = build(f, vizParams, skip: skip) else { return nil }
+            let viz = HDRPipeline.visualizeSpots(img)
+            guard let cg = ctx.createCGImage(viz, from: viz.extent, format: .RGBA8,
+                                             colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
+            else { return nil }
+            return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
+        }
         if params.hdr && sdrProof && !gainMapMask && f.isLocalToneMapSupported {
             var sdrParams = params
             sdrParams.hdr = false
@@ -907,6 +917,7 @@ actor Renderer {
             img = img.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY))
         }
         img = img.cropped(to: img.extent.integral)
+        if !p.healSpots.isEmpty { img = HDRPipeline.applyHealSpots(img, spots: p.healSpots) }
 
         if p.vignette != 0 {
             let e = img.extent

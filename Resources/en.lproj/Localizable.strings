@@ -323,3 +323,16 @@
 "边缘柔化" = "Edge Softness";
 "增益曲线" = "Gain Curve";
 "点击添加锚点 · 拖动调整 · 双击锚点删除" = "Click to add · Drag to adjust · Double-click point to remove";
+"修补" = "Heal";
+"修补与除尘" = "Heal & Dust Removal";
+"无缝修复" = "Heal";
+"仿制图章" = "Clone";
+"羽化" = "Feather";
+"不透明度" = "Opacity";
+"显尘视图" = "Visualize Spots";
+"显示标记" = "Show Pins";
+"已修补 %d 处" = "%d spots healed";
+"删除选中" = "Delete Selected";
+"撤掉上一处" = "Remove Last";
+"全部清除" = "Clear All";
+"点击照片去除污点 · 拖动圆圈调整目标或取样源 · [ / ] 缩放画笔 · ⌥ 拖动画布" = "Click photo to remove spots · Drag circles to adjust target/source · [ / ] resize brush · ⌥-drag to pan";

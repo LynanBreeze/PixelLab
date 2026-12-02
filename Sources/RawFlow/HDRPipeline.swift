@@ -77,6 +77,38 @@ enum HDRPipeline {
         return hdr
     }
 
+    /// Applies non-destructive circular dust/spot healing and cloning in HDR linear Display P3
+    /// using an analytical Poisson disk membrane solver for seamless gradient-preserving healing.
+    static func applyHealSpots(_ img: CIImage, spots: [HealSpot]) -> CIImage {
+        guard !spots.isEmpty else { return img }
+        // Process in chunks of up to 64 spots per GPU pass if needed.
+        var cur = img
+        var idx = 0
+        while idx < spots.count {
+            let end = min(spots.count, idx + 64)
+            let slice = Array(spots[idx..<end])
+            if let res = try? HealKernel.apply(
+                withExtent: cur.extent,
+                inputs: [cur.clampedToExtent()],
+                arguments: ["spots": slice, "extent": cur.extent]
+            ) {
+                cur = res
+            }
+            idx = end
+        }
+        return cur
+    }
+
+    /// High-contrast high-pass visualization ("Visualize Spots") that makes sensor dust
+    /// pop out clearly against smooth skies and gradients.
+    static func visualizeSpots(_ img: CIImage) -> CIImage {
+        let blurred = img.clampedToExtent().applyingGaussianBlur(sigma: 4.5).cropped(to: img.extent)
+        if let res = try? SpotVizKernel.apply(withExtent: img.extent, inputs: [img, blurred], arguments: [:]) {
+            return res
+        }
+        return img
+    }
+
     /// Maps an extended-linear HDR image to SDR `[0, 1]` using Apple's system tone mapper.
     static func toneMapToSDR(_ img: CIImage, ctx: CIContext) -> CIImage {
         let tagged = ctx.calculateHDRStats(for: img) ?? img
@@ -902,6 +934,319 @@ private final class GainMapApplyKernel: CIImageProcessorKernel {
         float gainLinear = exp2(effStops);
         float3 hdrOut = max(float3(0.0f), (max(sdrPx.rgb, 0.0f) + k) * gainLinear - k);
         outTex.write(float4(hdrOut, sdrPx.a), gid);
+    }
+    """
+}
+
+private struct HealUniforms {
+    var spotCount: Int32
+    var imgW: Float
+    var imgH: Float
+    var outOriginX: Float
+    var outOriginY: Float
+    var inOriginX: Float
+    var inOriginY: Float
+    var pad0: Int32 = 0
+}
+
+private struct GPUHealSpot {
+    var target: SIMD2<Float>
+    var source: SIMD2<Float>
+    var radius: Float
+    var feather: Float
+    var opacity: Float
+    var mode: UInt32 // 0 = heal (Poisson disk), 1 = clone
+}
+
+private final class HealKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "healSpots") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        (arguments?["extent"] as? CGRect) ?? outputRect
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inp = inputs?.first,
+              let inTex = inp.metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder(),
+              let spots = arguments?["spots"] as? [HealSpot],
+              !spots.isEmpty else { return }
+
+        let full = (arguments?["extent"] as? CGRect) ?? output.region
+        let w = Float(max(1, full.width))
+        let h = Float(max(1, full.height))
+        let longEdge = max(w, h)
+
+        let gpuSpots: [GPUHealSpot] = spots.map { s in
+            GPUHealSpot(
+                target: SIMD2(Float(s.target.x) * w, Float(s.target.y) * h),
+                source: SIMD2(Float(s.source.x) * w, Float(s.source.y) * h),
+                radius: max(1.5, Float(s.radius) * longEdge),
+                feather: Float(min(0.98, max(0.02, s.feather))),
+                opacity: Float(min(1.0, max(0.0, s.opacity))),
+                mode: s.mode == .clone ? 1 : 0
+            )
+        }
+
+        var u = HealUniforms(
+            spotCount: Int32(gpuSpots.count),
+            imgW: w,
+            imgH: h,
+            outOriginX: Float(output.region.minX - full.minX),
+            outOriginY: Float(full.maxY - output.region.maxY),
+            inOriginX: Float(inp.region.minX - full.minX),
+            inOriginY: Float(full.maxY - inp.region.maxY)
+        )
+
+        enc.setComputePipelineState(pso)
+        enc.setTexture(inTex, index: 0)
+        enc.setTexture(outTex, index: 1)
+        enc.setBytes(&u, length: MemoryLayout<HealUniforms>.stride, index: 0)
+        gpuSpots.withUnsafeBytes { buf in
+            if let ptr = buf.baseAddress {
+                enc.setBytes(ptr, length: buf.count, index: 1)
+            }
+        }
+
+        let ow = outTex.width, oh = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((ow + 15) / 16) * 16, height: ((oh + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct HealUniforms {
+        int spotCount;
+        float imgW;
+        float imgH;
+        float outOriginX;
+        float outOriginY;
+        float inOriginX;
+        float inOriginY;
+        int pad0;
+    };
+
+    struct GPUHealSpot {
+        float2 target;
+        float2 source;
+        float radius;
+        float feather;
+        float opacity;
+        uint mode;
+    };
+
+    inline float3 sampleBilinear(texture2d<float, access::read> tex, float2 coord) {
+        int maxX = int(tex.get_width()) - 1;
+        int maxY = int(tex.get_height()) - 1;
+        float2 c = clamp(coord - 0.5f, float2(0.0f), float2(float(maxX), float(maxY)));
+        int x0 = int(floor(c.x)), y0 = int(floor(c.y));
+        int x1 = min(x0 + 1, maxX), y1 = min(y0 + 1, maxY);
+        float fx = c.x - float(x0), fy = c.y - float(y0);
+        float3 c00 = tex.read(uint2(x0, y0)).rgb;
+        float3 c10 = tex.read(uint2(x1, y0)).rgb;
+        float3 c01 = tex.read(uint2(x0, y1)).rgb;
+        float3 c11 = tex.read(uint2(x1, y1)).rgb;
+        return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+    }
+
+    kernel void healSpots(texture2d<float, access::read> inTex [[texture(0)]],
+                          texture2d<float, access::write> outTex [[texture(1)]],
+                          constant HealUniforms &u [[buffer(0)]],
+                          constant GPUHealSpot *spots [[buffer(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+
+        float2 p = float2(u.outOriginX + float(gid.x) + 0.5f,
+                          u.outOriginY + float(gid.y) + 0.5f);
+        float2 inOrigin = float2(u.inOriginX, u.inOriginY);
+        float2 curCoord = clamp(p - inOrigin - 0.5f, float2(0.0f),
+                                float2(float(inTex.get_width() - 1), float(inTex.get_height() - 1)));
+        float4 basePx = inTex.read(uint2(int(round(curCoord.x)), int(round(curCoord.y))));
+        float3 rgb = basePx.rgb;
+
+        for (int i = 0; i < u.spotCount; ++i) {
+            GPUHealSpot s = spots[i];
+            float2 dVec = p - s.target;
+            float dist = length(dVec);
+            // Keep a solid core inside the brush circle so 100% feather still removes the dust completely,
+            // and extend the soft feather transition outward beyond the core.
+            float innerR = s.radius * (1.0f - 0.25f * s.feather);
+            float outerR = s.radius * (1.0f + 0.65f * s.feather);
+            if (dist >= outerR) continue;
+
+            float alpha = (1.0f - smoothstep(innerR, outerR, dist)) * s.opacity;
+            if (alpha <= 1e-4f) continue;
+
+            // Snap source-to-target translation to integer pixels so 1:1 sensor grain & high-frequency
+            // texture transfer without bilinear softening (which would show as a smooth dark patch in Visualize Spots).
+            float2 shift = round(s.source - s.target);
+            int2 srcInt = clamp(int2(int(round(curCoord.x + shift.x)), int(round(curCoord.y + shift.y))),
+                                int2(0), int2(int(inTex.get_width()) - 1, int(inTex.get_height()) - 1));
+            float3 srcCol = inTex.read(uint2(srcInt)).rgb;
+
+            float3 healed = srcCol;
+            if (s.mode == 0u) {
+                // Analytical Poisson integral formula for a disk (16 boundary samples, 2-ring denoised):
+                // samples outside `outerR` so dust halo never contaminates the harmonic membrane.
+                float ringR1 = outerR * 1.04f;
+                float ringR2 = outerR * 1.14f;
+                float r2 = dist * dist;
+                float R2 = ringR1 * ringR1;
+                float numFactor = max(1e-3f, R2 - r2);
+                float3 sumDelta = float3(0.0f);
+                float sumW = 0.0f;
+                const int N = 16;
+                for (int k = 0; k < N; ++k) {
+                    float ang = float(k) * (2.0f * M_PI_F / float(N));
+                    float2 uDir = float2(cos(ang), sin(ang));
+                    float2 bk1 = s.target + uDir * ringR1;
+                    float2 bk2 = s.target + uDir * ringR2;
+                    float2 sk1 = s.source + uDir * ringR1;
+                    float2 sk2 = s.source + uDir * ringR2;
+                    float3 bCol = 0.5f * (sampleBilinear(inTex, bk1 - inOrigin) + sampleBilinear(inTex, bk2 - inOrigin));
+                    float3 sCol = 0.5f * (sampleBilinear(inTex, sk1 - inOrigin) + sampleBilinear(inTex, sk2 - inOrigin));
+                    float3 diff = bCol - sCol;
+                    float2 bp = bk1 - p;
+                    float w = numFactor / max(1e-2f, dot(bp, bp));
+                    sumDelta += w * diff;
+                    sumW += w;
+                }
+                healed = max(float3(0.0f), srcCol + sumDelta / max(1e-5f, sumW));
+            }
+            if (alpha > 0.01f && alpha < 0.99f) {
+                // Variance-preserving frequency-separated feather blend:
+                // linear alpha-blending two noisy patches drops noise std-dev by 1/sqrt(2) at alpha=0.5,
+                // leaving a faint smooth ring in Visualize Spots. Preserving high-frequency variance eliminates it.
+                int maxX = int(inTex.get_width()) - 1;
+                int maxY = int(inTex.get_height()) - 1;
+                int2 cInt = int2(int(round(curCoord.x)), int(round(curCoord.y)));
+                float3 lowX = 0.25f * (
+                    inTex.read(uint2(clamp(cInt + int2( 2, 0), int2(0), int2(maxX, maxY)))).rgb +
+                    inTex.read(uint2(clamp(cInt + int2(-2, 0), int2(0), int2(maxX, maxY)))).rgb +
+                    inTex.read(uint2(clamp(cInt + int2( 0, 2), int2(0), int2(maxX, maxY)))).rgb +
+                    inTex.read(uint2(clamp(cInt + int2( 0,-2), int2(0), int2(maxX, maxY)))).rgb
+                );
+                float3 lowSrc = 0.25f * (
+                    inTex.read(uint2(clamp(srcInt + int2( 2, 0), int2(0), int2(maxX, maxY)))).rgb +
+                    inTex.read(uint2(clamp(srcInt + int2(-2, 0), int2(0), int2(maxX, maxY)))).rgb +
+                    inTex.read(uint2(clamp(srcInt + int2( 0, 2), int2(0), int2(maxX, maxY)))).rgb +
+                    inTex.read(uint2(clamp(srcInt + int2( 0,-2), int2(0), int2(maxX, maxY)))).rgb
+                );
+                float3 lowY = lowSrc + (healed - srcCol);
+                float3 highX = rgb - lowX;
+                float3 highY = healed - lowY;
+                float invNorm = rsqrt(max(0.5f, (1.0f - alpha) * (1.0f - alpha) + alpha * alpha));
+                rgb = max(float3(0.0f), mix(lowX, lowY, alpha) + mix(highX, highY, alpha) * invNorm);
+            } else {
+                rgb = mix(rgb, healed, alpha);
+            }
+        }
+
+        outTex.write(float4(rgb, basePx.a), gid);
+    }
+    """
+}
+
+private struct SpotVizUniforms {
+    var dx0: Int32
+    var dy0: Int32
+    var dx1: Int32
+    var dy1: Int32
+}
+
+private final class SpotVizKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "spotViz") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        outputRect
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inputs, inputs.count >= 2,
+              let in0 = inputs[0].metalTexture,
+              let in1 = inputs[1].metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = SpotVizUniforms(
+            dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
+            dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
+            dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded())
+        )
+        enc.setComputePipelineState(pso)
+        enc.setTexture(in0, index: 0)
+        enc.setTexture(in1, index: 1)
+        enc.setTexture(outTex, index: 2)
+        enc.setBytes(&u, length: MemoryLayout<SpotVizUniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct SpotVizUniforms {
+        int dx0; int dy0; int dx1; int dy1;
+    };
+
+    inline float linToPerc(float x) {
+        float ax = max(0.0f, x);
+        return ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
+    }
+
+    kernel void spotViz(texture2d<float, access::read> origTex [[texture(0)]],
+                        texture2d<float, access::read> blurTex [[texture(1)]],
+                        texture2d<float, access::write> outTex [[texture(2)]],
+                        constant SpotVizUniforms &u [[buffer(0)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        int x0 = clamp(int(gid.x) + u.dx0, 0, int(origTex.get_width()) - 1);
+        int y0 = clamp(int(gid.y) + u.dy0, 0, int(origTex.get_height()) - 1);
+        int x1 = clamp(int(gid.x) + u.dx1, 0, int(blurTex.get_width()) - 1);
+        int y1 = clamp(int(gid.y) + u.dy1, 0, int(blurTex.get_height()) - 1);
+        const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+        float yA = linToPerc(dot(max(origTex.read(uint2(x0, y0)).rgb, 0.0f), lumaW));
+        float yB = linToPerc(dot(max(blurTex.read(uint2(x1, y1)).rgb, 0.0f), lumaW));
+        float edge = clamp(fabs(yA - yB) * 18.0f, 0.0f, 1.0f);
+        float lin = edge <= 0.04045f ? edge / 12.92f : pow((edge + 0.055f) / 1.055f, 2.4f);
+        outTex.write(float4(lin, lin, lin, 1.0f), gid);
     }
     """
 }

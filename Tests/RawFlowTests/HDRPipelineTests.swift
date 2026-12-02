@@ -604,4 +604,63 @@ struct HDRPipelineTests {
         let maskVal = sampleLin(maskCI)
         #expect(maskVal > 0.1 && maskVal <= 1.0)
     }
+
+    @Test("Poisson disk Heal removes dust spots seamlessly across luminance gradients and Visualize Spots highlights dust")
+    func healSpotsAndVisualizeSpots() throws {
+        let w = 64, h = 64
+        var px = [Float](repeating: 0, count: w * h * 4)
+        // Horizontal brightness gradient (0.2 on left -> 0.8 on right) with a dark dust spot at (48, 32)
+        for y in 0..<h {
+            for x in 0..<w {
+                let bg = Float(0.2 + 0.6 * Double(x) / Double(w - 1))
+                let dist = hypot(Double(x - 48), Double(y - 32))
+                let v: Float = dist < 3.5 ? 0.05 : bg
+                let i = (y * w + x) * 4
+                px[i] = v; px[i + 1] = v; px[i + 2] = v; px[i + 3] = 1.0
+            }
+        }
+        let data = px.withUnsafeBytes { Data($0) }
+        let img = CIImage(bitmapData: data, bytesPerRow: w * 16, size: CGSize(width: w, height: h),
+                          format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        func sampleAt(_ ci: CIImage, x: Int, yTopDown: Int) -> Float {
+            // Core Image y is bottom-up
+            let ciY = h - 1 - yTopDown
+            var out = [Float](repeating: 0, count: 4)
+            ctx.render(ci, toBitmap: &out, rowBytes: 16, bounds: CGRect(x: x, y: ciY, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return out[0]
+        }
+
+        // Before healing: dust spot at (48, 32) is very dark (0.05), while surrounding gradient is ~0.657
+        #expect(sampleAt(img, x: 48, yTopDown: 32) < 0.1)
+
+        // Heal spot sampling from a darker region on the left (x = 16 -> ~0.35):
+        // Poisson seamless healing should adapt the source luminance to match the target surround (~0.657)!
+        let healSpot = HealSpot(
+            mode: .heal,
+            target: CGPoint(x: 48.0 / 64.0, y: 32.0 / 64.0),
+            source: CGPoint(x: 16.0 / 64.0, y: 32.0 / 64.0),
+            radius: 7.0 / 64.0,
+            feather: 0.3,
+            opacity: 1.0
+        )
+        let healed = HDRPipeline.applyHealSpots(img, spots: [healSpot])
+        let healedCenter = sampleAt(healed, x: 48, yTopDown: 32)
+        #expect(healedCenter > 0.55 && healedCenter < 0.75)
+
+        // Clone mode sampling from the same darker left region should copy ~0.35 directly
+        var cloneSpot = healSpot
+        cloneSpot.mode = .clone
+        let cloned = HDRPipeline.applyHealSpots(img, spots: [cloneSpot])
+        let clonedCenter = sampleAt(cloned, x: 48, yTopDown: 32)
+        #expect(clonedCenter > 0.25 && clonedCenter < 0.45)
+
+        // Visualize Spots highlights the dust spot strongly compared to clean gradient areas
+        let viz = HDRPipeline.visualizeSpots(img)
+        let dustSignal = sampleAt(viz, x: 48, yTopDown: 32)
+        let cleanSignal = sampleAt(viz, x: 16, yTopDown: 32)
+        #expect(dustSignal > cleanSignal + 0.2)
+    }
 }

@@ -38,6 +38,15 @@ final class AppModel {
     /// Crop handles are shown on the photo while the transform panel is open.
     var cropEditing: Bool { transformEditing && transformTool == .crop }
     var perspectiveEditing: Bool { transformEditing && transformTool == .perspective }
+    /// Heal/dust-removal brush overlay is active while the heal panel is open on a single photo.
+    var healEditing: Bool { tab == .heal && !panelCollapsed && selection.count == 1 }
+    var healMode: HealMode = .heal
+    var healRadius: Double = 0.018
+    var healFeather: Double = 0.45
+    var healOpacity: Double = 1.0
+    var showHealPins = true
+    var visualizeSpots = false
+    var selectedHealSpotID: UUID?
     var renderSkip: RenderSkip {
         perspectiveEditing ? [.crop, .straighten] : cropEditing ? [.crop] : []
     }
@@ -324,6 +333,7 @@ final class AppModel {
         dropper = nil
         transformTool = .crop
         if t != .gainMap && showGainMapMask { setShowGainMapMask(false) }
+        if t != .heal && visualizeSpots { setVisualizeSpots(false) }
         Task { @MainActor in
             withAnimation(.smooth(duration: 0.35)) { self.tab = t }
         }
@@ -445,6 +455,19 @@ final class AppModel {
         showGainMapMask = on
         RenderService.shared.showGainMapMask = on
         RenderService.shared.render(selectedItems)
+    }
+
+    func setVisualizeSpots(_ on: Bool) {
+        guard visualizeSpots != on else { return }
+        visualizeSpots = on
+        RenderService.shared.visualizeSpots = on
+        RenderService.shared.render(selectedItems)
+    }
+
+    func deleteSelectedHealSpot() {
+        guard let id = selectedHealSpotID else { return }
+        mutate { $0.healSpots.removeAll { $0.id == id } }
+        selectedHealSpotID = primarySelection?.params.healSpots.last?.id
     }
 
     /// Lightroom keys: 0–5 stars, 6–9 colour labels, P pick, X / Delete / ⌘⌫ reject,

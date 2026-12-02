@@ -20,6 +20,24 @@ struct GainMapParams: Equatable, Sendable, Codable {
     }
 }
 
+enum HealMode: String, CaseIterable, Identifiable, Equatable, Sendable, Codable {
+    case heal, clone
+    var id: String { rawValue }
+    var label: String { self == .heal ? L("无缝修复") : L("仿制图章") }
+}
+
+/// Non-destructive circular dust/spot removal patch in normalized post-crop image coordinates
+/// (top-left origin, y down; radius normalized to `max(width, height)`).
+struct HealSpot: Identifiable, Equatable, Sendable, Codable {
+    var id = UUID()
+    var mode: HealMode = .heal
+    var target: CGPoint
+    var source: CGPoint
+    var radius: Double = 0.018
+    var feather: Double = 0.45
+    var opacity: Double = 1.0
+}
+
 /// Every image owns one Params. Units follow Lightroom where possible:
 /// exposure in EV (0 = as shot), temperature in K, tint absolute.
 struct Params: Equatable, Sendable, Codable {
@@ -73,6 +91,8 @@ struct Params: Equatable, Sendable, Codable {
     var grade = ColorGrade()
     // Gain Map 增益图层
     var gainMap = GainMapParams()
+    // 修补 / 除尘污点列表
+    var healSpots: [HealSpot] = []
 }
 
 @MainActor
