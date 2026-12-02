@@ -72,10 +72,26 @@ actor Renderer {
         return f
     }
 
-    func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [], sdrProof: Bool = false) -> Rendered? {
+    func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
+                 sdrProof: Bool = false, gainMapMask: Bool = false) -> Rendered? {
         guard let f = previewFilter(url), let img = build(f, params, skip: skip) else { return nil }
+        if params.hdr && gainMapMask {
+            let sdr = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+            let mask = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
+                                                headroomEV: params.hdrHeadroom, showMask: true)
+            guard let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8,
+                                             colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
+            else { return nil }
+            return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
+        }
         if params.hdr && !sdrProof {
-            guard let cg = ctx.createCGImage(img, from: img.extent, format: .RGBAh,
+            var finalImg = img
+            if !params.gainMap.isIdentity {
+                let sdr = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+                finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
+                                                    headroomEV: params.hdrHeadroom, showMask: false)
+            }
+            guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
                                              colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
@@ -209,17 +225,22 @@ actor Renderer {
 
         let wantsHDR = params.hdr && o.hdrMode != .sdr
         if wantsHDR {
+            let sdrBaseForGainMap = params.gainMap.isIdentity ? nil : HDRPipeline.toneMapToSDR(img, ctx: ctx)
+            if let sdrBase = sdrBaseForGainMap {
+                img = HDRPipeline.applyGainMap(hdr: img, sdr: sdrBase, params: params.gainMap,
+                                               headroomEV: params.hdrHeadroom, showMask: false)
+            }
             let hdrImg = (ctx.calculateHDRStats(for: img) ?? img).settingProperties(ciMeta)
             let pqName: CFString = o.colorSpace == .rec2020 ? CGColorSpace.itur_2100_PQ : CGColorSpace.displayP3_PQ
 
             switch o.format {
             case .jpeg:
-                return writeDualGainMap(hdrImg: hdrImg, to: out, type: .jpeg,
+                return writeDualGainMap(hdrImg: hdrImg, sdrBase: sdrBaseForGainMap, to: out, type: .jpeg,
                                         colorSpace: o.colorSpace, quality: o.quality, baseProps: props)
 
             case .heif:
                 if o.hdrMode == .gainMap {
-                    return writeDualGainMap(hdrImg: hdrImg, to: out, type: .heic,
+                    return writeDualGainMap(hdrImg: hdrImg, sdrBase: sdrBaseForGainMap, to: out, type: .heic,
                                             colorSpace: o.colorSpace, quality: o.quality, baseProps: props)
                 } else {
                     guard let pqCS = CGColorSpace(name: pqName) else { return nil }
@@ -287,11 +308,11 @@ actor Renderer {
     /// Writes an 8-bit SDR base image (matching `SDR 兼容预览` tone mapping) plus BOTH
     /// ISO 21496-1 (`ISOGainMap`) and Apple/Ultra HDR (`HDRGainMap` + `GContainer` / `hdrgm`)
     /// metadata for cross-device compatibility across Apple Photos, Xiaomi/Android, and WeChat.
-    private func writeDualGainMap(hdrImg: CIImage, to out: URL, type: UTType,
+    private func writeDualGainMap(hdrImg: CIImage, sdrBase: CIImage? = nil, to out: URL, type: UTType,
                                   colorSpace: ExportColorSpace, quality: Double,
                                   baseProps: [CFString: Any]) -> URL? {
         let hdrOpaque = hdrImg.settingAlphaOne(in: hdrImg.extent)
-        let sdrBaseCI = HDRPipeline.toneMapToSDR(hdrOpaque, ctx: ctx).settingAlphaOne(in: hdrOpaque.extent)
+        let sdrBaseCI = (sdrBase ?? HDRPipeline.toneMapToSDR(hdrOpaque, ctx: ctx)).settingAlphaOne(in: hdrOpaque.extent)
         let baseCSName = colorSpace == .sRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3
         guard let baseCS = CGColorSpace(name: baseCSName) else { return nil }
 

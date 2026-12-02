@@ -63,7 +63,7 @@ enum AgentRunner {
     static func f(_ v: Double, _ d: Int = 2) -> String { String(format: "%.\(d)f", v) }
 
     static func context(_ model: AppModel) -> String {
-        var s = "当前标签页: \(model.tab.label) (\(["exposure", "color", "detail", "transform"][model.tab.rawValue]))\n"
+        var s = "当前标签页: \(model.tab.label) (\(["exposure", "color", "detail", "transform", "gainMap"][model.tab.rawValue]))\n"
         s += "图库 \(model.images.count) 张: " + model.images.map { i in
             var t = i.name
             if i.rating > 0 { t += " ★\(i.rating)" }

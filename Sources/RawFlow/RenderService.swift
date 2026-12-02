@@ -13,6 +13,8 @@ final class RenderService {
     var skip: RenderSkip = []
     /// Non-destructive SDR soft-proofing for HDR photos.
     var sdrProof = false
+    /// When true, previews render the grayscale Gain Map mask for HDR photos.
+    var showGainMapMask = false
 
     func loadThumbnail(_ item: ImageItem) {
         guard item.thumbnail == nil, !thumbs.contains(item.id) else { return }
@@ -78,10 +80,10 @@ final class RenderService {
             var ok = true
             repeat {
                 pending.remove(id)
-                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip, sdrProof: sdrProof) {
+                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip, sdrProof: sdrProof, gainMapMask: showGainMapMask) {
                     item.preview = r.image
                     item.histogram = r.histogram
-                    if skip.isEmpty && !sdrProof, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
+                    if skip.isEmpty && !sdrProof && !showGainMapMask, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
                 } else {
                     ok = false
                 }

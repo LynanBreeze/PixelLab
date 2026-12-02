@@ -43,6 +43,40 @@ enum HDRPipeline {
         return img
     }
 
+    /// Extracts the normalized HDR Gain Map from `(hdr, sdr)`, shapes it with `GainMapParams`,
+    /// and either returns the grayscale mask (`showMask == true`) or recomposites HDR from `sdr`.
+    static func applyGainMap(hdr: CIImage, sdr: CIImage, params gm: GainMapParams,
+                             headroomEV: Double, showMask: Bool) -> CIImage {
+        guard !gm.isIdentity || showMask else { return hdr }
+        let effHeadroom = max(0.1, headroomEV)
+        guard var gainImg = try? GainMapExtractKernel.apply(
+            withExtent: hdr.extent,
+            inputs: [hdr, sdr],
+            arguments: ["headroomEV": Float(effHeadroom)]
+        ) else { return hdr }
+
+        if gm.softness > 0.001 {
+            let scale = max(hdr.extent.width, hdr.extent.height) / 2400.0
+            let sigma = gm.softness * 24.0 * max(0.25, scale)
+            gainImg = gainImg.clampedToExtent()
+                .applyingGaussianBlur(sigma: sigma)
+                .cropped(to: hdr.extent)
+        }
+
+        if let res = try? GainMapApplyKernel.apply(
+            withExtent: hdr.extent,
+            inputs: [sdr, gainImg],
+            arguments: [
+                "params": gm,
+                "headroomEV": Float(effHeadroom),
+                "showMask": showMask,
+            ]
+        ) {
+            return res
+        }
+        return hdr
+    }
+
     /// Maps an extended-linear HDR image to SDR `[0, 1]` using Apple's system tone mapper.
     static func toneMapToSDR(_ img: CIImage, ctx: CIContext) -> CIImage {
         let tagged = ctx.calculateHDRStats(for: img) ?? img
@@ -628,6 +662,246 @@ private final class DefringeKernel: CIImageProcessorKernel {
         float3 neutral = float3(y);
         float3 outRGB = mix(rgb, neutral, strength);
         outTex.write(float4(outRGB, px.a), gid);
+    }
+    """
+}
+
+private struct GainMapExtractUniforms {
+    var headroomEV: Float
+    var dx0: Int32
+    var dy0: Int32
+    var dx1: Int32
+    var dy1: Int32
+    var pad0: Int32 = 0
+}
+
+private final class GainMapExtractKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "extractGainMap") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        outputRect
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inputs, inputs.count >= 2,
+              let hdrTex = inputs[0].metalTexture,
+              let sdrTex = inputs[1].metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = GainMapExtractUniforms(
+            headroomEV: arguments?["headroomEV"] as? Float ?? 2.0,
+            dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
+            dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
+            dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded())
+        )
+
+        enc.setComputePipelineState(pso)
+        enc.setTexture(hdrTex, index: 0)
+        enc.setTexture(sdrTex, index: 1)
+        enc.setTexture(outTex, index: 2)
+        enc.setBytes(&u, length: MemoryLayout<GainMapExtractUniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct GainMapExtractUniforms {
+        float headroomEV;
+        int dx0;
+        int dy0;
+        int dx1;
+        int dy1;
+        int pad0;
+    };
+
+    kernel void extractGainMap(texture2d<float, access::read> hdrTex [[texture(0)]],
+                               texture2d<float, access::read> sdrTex [[texture(1)]],
+                               texture2d<float, access::write> outTex [[texture(2)]],
+                               constant GainMapExtractUniforms &u [[buffer(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        int hx = clamp(int(gid.x) + u.dx0, 0, int(hdrTex.get_width()) - 1);
+        int hy = clamp(int(gid.y) + u.dy0, 0, int(hdrTex.get_height()) - 1);
+        int sx = clamp(int(gid.x) + u.dx1, 0, int(sdrTex.get_width()) - 1);
+        int sy = clamp(int(gid.y) + u.dy1, 0, int(sdrTex.get_height()) - 1);
+
+        const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+        const float k = 0.015625f; // 1/64 standard ISO 21496-1 offset
+        float yHDR = max(0.0f, dot(max(hdrTex.read(uint2(hx, hy)).rgb, 0.0f), lumaW));
+        float ySDR = max(0.0f, dot(max(sdrTex.read(uint2(sx, sy)).rgb, 0.0f), lumaW));
+        float stops = max(0.0f, log2((yHDR + k) / (ySDR + k)));
+        float g = clamp(stops / max(0.1f, u.headroomEV), 0.0f, 1.0f);
+        outTex.write(float4(g, g, g, 1.0f), gid);
+    }
+    """
+}
+
+private struct GainMapApplyUniforms {
+    var strength: Float
+    var contrast: Float
+    var threshold: Float
+    var headroomEV: Float
+    var showMask: UInt32
+    var hasCurve: UInt32
+    var dx0: Int32
+    var dy0: Int32
+    var dx1: Int32
+    var dy1: Int32
+}
+
+private final class GainMapApplyKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "applyGainMap") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        outputRect
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inputs, inputs.count >= 2,
+              let sdrTex = inputs[0].metalTexture,
+              let gainTex = inputs[1].metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder(),
+              let gm = arguments?["params"] as? GainMapParams else { return }
+
+        let hasCurve = gm.curve != CurvePoint.identity
+        let f = hasCurve ? Grading.spline(gm.curve) : nil
+        var lut = [Float](repeating: 0, count: 128)
+        for i in 0..<128 {
+            let x = Double(i) / 127.0
+            lut[i] = Float(min(1.0, max(0.0, f?(x) ?? x)))
+        }
+
+        var u = GainMapApplyUniforms(
+            strength: Float(gm.strength),
+            contrast: Float(gm.contrast),
+            threshold: Float(gm.threshold),
+            headroomEV: arguments?["headroomEV"] as? Float ?? 2.0,
+            showMask: (arguments?["showMask"] as? Bool ?? false) ? 1 : 0,
+            hasCurve: hasCurve ? 1 : 0,
+            dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
+            dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
+            dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded())
+        )
+
+        enc.setComputePipelineState(pso)
+        enc.setTexture(sdrTex, index: 0)
+        enc.setTexture(gainTex, index: 1)
+        enc.setTexture(outTex, index: 2)
+        enc.setBytes(&u, length: MemoryLayout<GainMapApplyUniforms>.stride, index: 0)
+        lut.withUnsafeBytes { buf in
+            if let ptr = buf.baseAddress {
+                enc.setBytes(ptr, length: buf.count, index: 1)
+            }
+        }
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct GainMapApplyUniforms {
+        float strength;
+        float contrast;
+        float threshold;
+        float headroomEV;
+        uint showMask;
+        uint hasCurve;
+        int dx0;
+        int dy0;
+        int dx1;
+        int dy1;
+    };
+
+    inline float perceptualToLin1(float y) {
+        float ay = clamp(y, 0.0f, 1.0f);
+        return ay <= 0.04045f ? ay / 12.92f : pow((ay + 0.055f) / 1.055f, 2.4f);
+    }
+
+    kernel void applyGainMap(texture2d<float, access::read> sdrTex [[texture(0)]],
+                             texture2d<float, access::read> gainTex [[texture(1)]],
+                             texture2d<float, access::write> outTex [[texture(2)]],
+                             constant GainMapApplyUniforms &u [[buffer(0)]],
+                             constant float *lut [[buffer(1)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        int sx = clamp(int(gid.x) + u.dx0, 0, int(sdrTex.get_width()) - 1);
+        int sy = clamp(int(gid.y) + u.dy0, 0, int(sdrTex.get_height()) - 1);
+        int gx = clamp(int(gid.x) + u.dx1, 0, int(gainTex.get_width()) - 1);
+        int gy = clamp(int(gid.y) + u.dy1, 0, int(gainTex.get_height()) - 1);
+
+        float4 sdrPx = sdrTex.read(uint2(sx, sy));
+        float g = clamp(gainTex.read(uint2(gx, gy)).r, 0.0f, 1.0f);
+
+        if (u.threshold > 0.0001f) {
+            g = clamp((g - u.threshold) / max(1e-4f, 1.0f - u.threshold), 0.0f, 1.0f);
+        }
+        if (fabs(u.contrast) > 0.0001f) {
+            float gamma = exp2(-u.contrast * 1.5f);
+            g = pow(max(0.0f, g), gamma);
+        }
+        if (u.hasCurve != 0u) {
+            float f = clamp(g, 0.0f, 1.0f) * 127.0f;
+            int i0 = clamp(int(floor(f)), 0, 126);
+            float t = f - float(i0);
+            g = clamp(mix(lut[i0], lut[i0 + 1], t), 0.0f, 1.0f);
+        }
+
+        float effStops = clamp(g * max(0.1f, u.headroomEV) * max(0.0f, u.strength), 0.0f, 4.0f);
+
+        if (u.showMask != 0u) {
+            float v = clamp(effStops / max(0.1f, u.headroomEV), 0.0f, 1.0f);
+            float linV = perceptualToLin1(v);
+            outTex.write(float4(linV, linV, linV, 1.0f), gid);
+            return;
+        }
+
+        const float k = 0.015625f;
+        float gainLinear = exp2(effStops);
+        float3 hdrOut = max(float3(0.0f), (max(sdrPx.rgb, 0.0f) + k) * gainLinear - k);
+        outTex.write(float4(hdrOut, sdrPx.a), gid);
     }
     """
 }

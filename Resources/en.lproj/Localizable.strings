@@ -312,3 +312,14 @@
 "确定将当前照片的所有调整恢复到本次打开时的状态吗？" = "Reset all adjustments on this photo to how it was when opened?";
 "确定将选中的 %d 张照片恢复到本次打开时的状态吗？" = "Reset all adjustments on the %d selected photos to how they were when opened?";
 "取消" = "Cancel";
+"增益图" = "Gain Map";
+"Gain Map 灰度视图" = "Gain Map Grayscale View";
+"开启 HDR 后可单独调整 Gain Map 增益图层。" = "Enable HDR to adjust the Gain Map layer independently.";
+"开启 HDR" = "Enable HDR";
+"查看 Gain Map 灰度图" = "Show Gain Map Mask";
+"白色区域激发高光亮度，黑色区域保持 SDR。修改主图层任意参数后，增益图将重新生成并自动重置此面板。" = "White areas boost HDR brightness; black stays SDR. Main-layer edits regenerate the gain map and reset this panel.";
+"增益强度" = "Gain Strength";
+"暗部阈值" = "Shadow Threshold";
+"边缘柔化" = "Edge Softness";
+"增益曲线" = "Gain Curve";
+"点击添加锚点 · 拖动调整 · 双击锚点删除" = "Click to add · Drag to adjust · Double-click point to remove";

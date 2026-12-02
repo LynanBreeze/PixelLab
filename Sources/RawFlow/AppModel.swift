@@ -112,6 +112,8 @@ final class AppModel {
     var compareOn = false
     /// Non-destructive SDR tone-map soft-proofing for HDR photos.
     var sdrProof = false
+    /// When true, the main viewer displays the grayscale Gain Map mask instead of composited HDR.
+    var showGainMapMask = false
     var displayHeadroomEV: Double = 0
     var displayPotentialEV: Double = 0
     /// Incremented when returning from background so SwiftUI nudges EDR headroom.
@@ -321,6 +323,7 @@ final class AppModel {
         tabForward = t.rawValue > tab.rawValue
         dropper = nil
         transformTool = .crop
+        if t != .gainMap && showGainMapMask { setShowGainMapMask(false) }
         Task { @MainActor in
             withAnimation(.smooth(duration: 0.35)) { self.tab = t }
         }
@@ -340,7 +343,13 @@ final class AppModel {
     /// wanted fields from each image's as-shot defaults into its params.
     func resetGroup(_ apply: (inout Params, Params) -> Void) {
         record(nil)
-        for i in selectedItems { apply(&i.params, i.defaults ?? Params()) }
+        for i in selectedItems {
+            let oldGain = i.params.gainMap
+            apply(&i.params, i.defaults ?? Params())
+            if !oldGain.isIdentity && i.params.gainMap == oldGain {
+                i.params.gainMap = GainMapParams()
+            }
+        }
         RenderService.shared.render(selectedItems)
     }
 
@@ -352,15 +361,38 @@ final class AppModel {
     /// merge into a single undo step, so one slider drag undoes in one go.
     func mutate(coalesce: AnyHashable? = nil, _ f: (inout Params) -> Void) {
         record(coalesce)
-        for i in selectedItems { f(&i.params) }
+        for i in selectedItems {
+            let oldGain = i.params.gainMap
+            f(&i.params)
+            if !oldGain.isIdentity && i.params.gainMap == oldGain {
+                i.params.gainMap = GainMapParams()
+            }
+        }
         RenderService.shared.render(selectedItems)
     }
 
     /// Like `mutate`, but the closure also sees which image it is changing.
     func mutateEach(coalesce: AnyHashable? = nil, _ f: (ImageItem, inout Params) -> Void) {
         record(coalesce)
-        for i in selectedItems { f(i, &i.params) }
+        for i in selectedItems {
+            let oldGain = i.params.gainMap
+            f(i, &i.params)
+            if !oldGain.isIdentity && i.params.gainMap == oldGain {
+                i.params.gainMap = GainMapParams()
+            }
+        }
         RenderService.shared.render(selectedItems)
+    }
+
+    /// Adjusts only the Gain Map layer without triggering the main-layer auto-reset.
+    func mutateGainMap(coalesce: AnyHashable? = nil, _ f: (inout GainMapParams) -> Void) {
+        record(coalesce)
+        for i in selectedItems { f(&i.params.gainMap) }
+        RenderService.shared.render(selectedItems)
+    }
+
+    func resetGainMap() {
+        mutateGainMap { $0 = GainMapParams() }
     }
 
     // MARK: stars and flags
@@ -405,6 +437,13 @@ final class AppModel {
         guard sdrProof != on else { return }
         sdrProof = on
         RenderService.shared.sdrProof = on
+        RenderService.shared.render(selectedItems)
+    }
+
+    func setShowGainMapMask(_ on: Bool) {
+        guard showGainMapMask != on else { return }
+        showGainMapMask = on
+        RenderService.shared.showGainMapMask = on
         RenderService.shared.render(selectedItems)
     }
 

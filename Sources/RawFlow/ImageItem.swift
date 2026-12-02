@@ -1,6 +1,25 @@
 import SwiftUI
 import Observation
 
+/// Adjustments applied on top of the generated HDR Gain Map layer.
+/// Automatically reset when main-layer parameters change (since the base gain map regenerates).
+struct GainMapParams: Equatable, Sendable, Codable {
+    /// Gain strength multiplier (0…2, 1 = generated default).
+    var strength = 1.0
+    /// Midtone contrast / gamma on the normalized [0, 1] gain map (-1…1).
+    var contrast = 0.0
+    /// Lower threshold (0…1): normalized gains below this are clamped to 0.
+    var threshold = 0.0
+    /// Gaussian blur softness on the gain map (0…1).
+    var softness = 0.0
+    /// 1D curve shaping the normalized [0, 1] gain map.
+    var curve: [CurvePoint] = CurvePoint.identity
+
+    var isIdentity: Bool {
+        strength == 1.0 && contrast == 0.0 && threshold == 0.0 && softness == 0.0 && curve == CurvePoint.identity
+    }
+}
+
 /// Every image owns one Params. Units follow Lightroom where possible:
 /// exposure in EV (0 = as shot), temperature in K, tint absolute.
 struct Params: Equatable, Sendable, Codable {
@@ -52,6 +71,8 @@ struct Params: Equatable, Sendable, Codable {
     var styleAmount = 1.0
     // 曲线 / 色阶 / 可选颜色
     var grade = ColorGrade()
+    // Gain Map 增益图层
+    var gainMap = GainMapParams()
 }
 
 @MainActor

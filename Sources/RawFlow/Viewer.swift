@@ -192,7 +192,7 @@ struct Viewer: View {
                 ForEach(items) { item in
                     GeometryReader { g in
                         ZStack {
-                            PhotoLayer(item: item, split: model.compareOn ? model.compareSplit : nil, hdr: item.params.hdr && !model.sdrProof)
+                            PhotoLayer(item: item, split: model.compareOn ? model.compareSplit : nil, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask)
                             if model.compareOn { CompareHandle(width: g.size.width) }
                             overlayInfo(item)
                         }
@@ -218,7 +218,9 @@ struct Viewer: View {
                 }
                 Spacer()
                 if item.params.hdr {
-                    if model.sdrProof {
+                    if model.showGainMapMask {
+                        tag(L("Gain Map 灰度视图"))
+                    } else if model.sdrProof {
                         tag(L("SDR 兼容预览 · 已压缩至 SDR"))
                     } else {
                         let clipped = (item.histogram?.peakHeadroomEV ?? 0) > model.displayPotentialEV + 0.15
@@ -325,7 +327,7 @@ struct ZoomedPhoto: View {
             let f = viewer.fitted
             let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
             let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
-            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof)
+            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask)
                 .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)

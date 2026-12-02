@@ -3,11 +3,11 @@ import SwiftUI
 /// Tool groups, ordered like the processing pipeline:
 /// RAW decode → tone → color → detail → geometry → look → output.
 enum ToolTab: Int, CaseIterable, Identifiable {
-    case exposure, color, detail, transform
+    case exposure, color, detail, transform, gainMap
 
     var id: Int { rawValue }
-    var label: String { [L("曝光与曲线"), L("颜色"), L("细节"), L("变换")][rawValue] }
-    var icon: String { ["sun.max", "paintpalette", "circle.grid.3x3", "crop.rotate"][rawValue] }
+    var label: String { [L("曝光与曲线"), L("颜色"), L("细节"), L("变换"), L("增益图")][rawValue] }
+    var icon: String { ["sun.max", "paintpalette", "circle.grid.3x3", "crop.rotate", "square.stack.3d.up"][rawValue] }
 }
 
 enum ProcessState: Equatable {

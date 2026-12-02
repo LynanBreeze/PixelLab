@@ -550,4 +550,58 @@ struct HDRPipelineTests {
         let maxDiff = zip(a, b).map { abs(Int($0) - Int($1)) }.max() ?? 255
         #expect(maxDiff <= 1)
     }
+
+    @Test("Gain Map shaping modulates HDR peaks, renders grayscale mask, and auto-resets on main-layer edits")
+    @MainActor
+    func gainMapPipelineAndAutoReset() async throws {
+        // 1. Auto-reset behaviour in AppModel
+        let model = AppModel()
+        let item = ImageItem(url: URL(fileURLWithPath: "/tmp/nonexistent-gainmap-test.dng"))
+        item.params.hdr = true
+        model.images = [item]
+        model.selection = [item.id]
+
+        model.mutateGainMap {
+            $0.strength = 1.5
+            $0.threshold = 0.2
+            $0.softness = 0.3
+        }
+        #expect(!item.params.gainMap.isIdentity)
+        #expect(abs(item.params.gainMap.strength - 1.5) < 1e-6)
+
+        // Main-layer edit must automatically reset GainMapParams
+        model.set(\.exposure, 0.5)
+        #expect(item.params.gainMap.isIdentity)
+
+        // 2. GPU Gain Map kernel shaping & grayscale mask
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let hdrColor = CIColor(red: 3.0, green: 3.0, blue: 3.0, colorSpace: HDRPipeline.workingSpace)!
+        let sdrColor = CIColor(red: 0.9, green: 0.9, blue: 0.9, colorSpace: HDRPipeline.workingSpace)!
+        let hdrCI = CIImage(color: hdrColor).cropped(to: rect)
+        let sdrCI = CIImage(color: sdrColor).cropped(to: rect)
+
+        func sampleLin(_ img: CIImage) -> Float {
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(img, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return px[0]
+        }
+
+        var flatGM = GainMapParams(); flatGM.strength = 0.0
+        let flatOut = HDRPipeline.applyGainMap(hdr: hdrCI, sdr: sdrCI, params: flatGM, headroomEV: 2.0, showMask: false)
+        #expect(abs(sampleLin(flatOut) - 0.9) < 0.02)
+
+        var halfGM = GainMapParams(); halfGM.strength = 0.5
+        let halfOut = HDRPipeline.applyGainMap(hdr: hdrCI, sdr: sdrCI, params: halfGM, headroomEV: 2.0, showMask: false)
+        var boostGM = GainMapParams(); boostGM.strength = 1.4
+        let boostOut = HDRPipeline.applyGainMap(hdr: hdrCI, sdr: sdrCI, params: boostGM, headroomEV: 2.0, showMask: false)
+        #expect(sampleLin(halfOut) > 1.2)
+        #expect(sampleLin(boostOut) > sampleLin(halfOut))
+
+        // Grayscale mask output stays in [0, 1] and is non-zero where HDR > SDR
+        let maskCI = HDRPipeline.applyGainMap(hdr: hdrCI, sdr: sdrCI, params: GainMapParams(), headroomEV: 2.0, showMask: true)
+        let maskVal = sampleLin(maskCI)
+        #expect(maskVal > 0.1 && maskVal <= 1.0)
+    }
 }

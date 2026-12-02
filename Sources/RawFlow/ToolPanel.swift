@@ -64,7 +64,10 @@ struct ToolPanel: View {
                             $0.hdr = value
                             if value && $0.hdrHeadroom <= 0 { $0.hdrHeadroom = 2.0 }
                         }
-                        if !value { model.setSDRProof(false) }
+                        if !value {
+                            model.setSDRProof(false)
+                            model.setShowGainMapMask(false)
+                        }
                     }
                 ))
                 .toggleStyle(.switch)
@@ -133,6 +136,8 @@ struct ToolPanel: View {
                 SliderRow(L("粗糙度"), \.grainRoughness, 0...1, fmt: "%.2f", centered: false)
             case .transform:
                 TransformControls()
+            case .gainMap:
+                GainMapControls()
             }
         }
     }
@@ -445,5 +450,192 @@ struct PerspectiveControls: View {
                 .buttonStyle(.glass)
             }
         }
+    }
+}
+
+/// Independent Gain Map layer adjustments (strength, contrast, threshold, softness, curve)
+/// and grayscale Gain Map mask toggle. Automatically resets when main-layer edits regenerate the base gain map.
+struct GainMapControls: View {
+    @Environment(AppModel.self) var model
+
+    private var isHDR: Bool { model.primarySelection?.params.hdr == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: L("增益图"), icon: "square.stack.3d.up") {
+                model.resetGainMap()
+            }
+
+            if !isHDR {
+                Text(L("开启 HDR 后可单独调整 Gain Map 增益图层。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+                Button(L("开启 HDR")) {
+                    model.mutate {
+                        $0.hdr = true
+                        if $0.hdrHeadroom <= 0 { $0.hdrHeadroom = 2.0 }
+                    }
+                }
+                .buttonStyle(.glassProminent)
+            } else {
+                Toggle(L("查看 Gain Map 灰度图"), isOn: Binding(
+                    get: { model.showGainMapMask },
+                    set: { model.setShowGainMapMask($0) }
+                ))
+                .toggleStyle(.switch)
+
+                Text(L("白色区域激发高光亮度，黑色区域保持 SDR。修改主图层任意参数后，增益图将重新生成并自动重置此面板。"))
+                    .font(.caption)
+                    .foregroundStyle(model.showGainMapMask ? Color.cyan : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                gainSlider(L("增益强度"), \.strength, 0...2, fmt: "%.2f", centered: false, resetValue: 1.0)
+                gainSlider(L("对比度"), \.contrast, -1...1, fmt: "%+.2f", centered: true, resetValue: 0.0)
+                gainSlider(L("暗部阈值"), \.threshold, 0...1, fmt: "%.2f", centered: false, resetValue: 0.0)
+                gainSlider(L("边缘柔化"), \.softness, 0...1, fmt: "%.2f", centered: false, resetValue: 0.0)
+
+                Divider().padding(.vertical, 8)
+
+                SectionHeader(title: L("增益曲线"), icon: "point.topleft.down.to.point.bottomright.curvepath") {
+                    model.mutateGainMap { $0.curve = CurvePoint.identity }
+                }
+                GainMapCurveEditor()
+                Text(L("点击添加锚点 · 拖动调整 · 双击锚点删除"))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func gainSlider(_ label: String, _ key: WritableKeyPath<GainMapParams, Double>,
+                            _ range: ClosedRange<Double>, fmt: String, centered: Bool, resetValue: Double) -> some View {
+        let gm = model.primarySelection?.params.gainMap ?? GainMapParams()
+        return BarSlider(
+            label: label,
+            value: Binding(
+                get: { gm[keyPath: key] },
+                set: { v in model.mutateGainMap(coalesce: key) { $0[keyPath: key] = v } }
+            ),
+            range: range,
+            centered: centered,
+            fmt: fmt,
+            resetValue: resetValue,
+            onReset: { model.mutateGainMap { $0[keyPath: key] = resetValue } }
+        )
+    }
+}
+
+/// Interactive [0, 1] 1D curve editor for shaping the normalized Gain Map layer.
+struct GainMapCurveEditor: View {
+    @Environment(AppModel.self) var model
+    @State private var dragging: Int?
+
+    private var points: [CurvePoint] {
+        let pts = model.primarySelection?.params.gainMap.curve ?? CurvePoint.identity
+        return pts.count >= 2 ? pts : CurvePoint.identity
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let pts = points
+            let fn = Grading.spline(pts)
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.black.opacity(0.35))
+
+                Canvas { ctx, size in
+                    // 4x4 grid
+                    for i in 1..<4 {
+                        let f = CGFloat(i) / 4
+                        var v = Path()
+                        v.move(to: CGPoint(x: size.width * f, y: 0))
+                        v.addLine(to: CGPoint(x: size.width * f, y: size.height))
+                        ctx.stroke(v, with: .color(.white.opacity(0.08)), lineWidth: 1)
+
+                        var hz = Path()
+                        hz.move(to: CGPoint(x: 0, y: size.height * f))
+                        hz.addLine(to: CGPoint(x: size.width, y: size.height * f))
+                        ctx.stroke(hz, with: .color(.white.opacity(0.08)), lineWidth: 1)
+                    }
+
+                    // Identity diagonal
+                    var diag = Path()
+                    diag.move(to: CGPoint(x: 0, y: size.height))
+                    diag.addLine(to: CGPoint(x: size.width, y: 0))
+                    ctx.stroke(diag, with: .color(.white.opacity(0.16)),
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                    // Spline curve
+                    var curve = Path()
+                    let steps = 96
+                    for i in 0...steps {
+                        let x = Double(i) / Double(steps)
+                        let y = min(1, max(0, fn(x)))
+                        let pt = CGPoint(x: x * size.width, y: (1 - y) * size.height)
+                        if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
+                    }
+                    ctx.stroke(curve, with: .color(.cyan), lineWidth: 1.8)
+                }
+
+                // Control points
+                ForEach(Array(pts.enumerated()), id: \.offset) { idx, pt in
+                    Circle()
+                        .fill(dragging == idx ? Color.cyan : Color.white)
+                        .frame(width: dragging == idx ? 11 : 9, height: dragging == idx ? 11 : 9)
+                        .overlay(Circle().stroke(.black.opacity(0.6), lineWidth: 1))
+                        .position(x: pt.x * w, y: (1 - pt.y) * h)
+                        .onTapGesture(count: 2) {
+                            guard idx > 0 && idx < pts.count - 1 else { return }
+                            var next = pts
+                            next.remove(at: idx)
+                            model.mutateGainMap { $0.curve = next }
+                        }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 1))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        let nx = min(1, max(0, v.location.x / max(1, w)))
+                        let ny = min(1, max(0, 1 - v.location.y / max(1, h)))
+                        var next = points
+                        let idx: Int
+                        if let d = dragging, d < next.count {
+                            idx = d
+                        } else if let hit = next.enumerated().min(by: {
+                            hypot(($0.element.x - nx) * w, ($0.element.y - ny) * h)
+                                < hypot(($1.element.x - nx) * w, ($1.element.y - ny) * h)
+                        }), hypot((hit.element.x - nx) * w, (hit.element.y - ny) * h) < 16 {
+                            idx = hit.offset
+                            dragging = idx
+                        } else {
+                            let newPt = CurvePoint(x: nx, y: ny)
+                            next.append(newPt)
+                            next.sort { $0.x < $1.x }
+                            idx = next.firstIndex(of: newPt) ?? 1
+                            dragging = idx
+                        }
+
+                        if idx == 0 {
+                            next[0] = CurvePoint(x: 0, y: ny)
+                        } else if idx == next.count - 1 {
+                            next[idx] = CurvePoint(x: 1, y: ny)
+                        } else {
+                            let lo = next[idx - 1].x + 0.02
+                            let hi = next[idx + 1].x - 0.02
+                            next[idx] = CurvePoint(x: min(hi, max(lo, nx)), y: ny)
+                        }
+                        model.mutateGainMap(coalesce: "gainMap.curve") { $0.curve = next }
+                    }
+                    .onEnded { _ in dragging = nil }
+            )
+        }
+        .frame(height: 170)
     }
 }
