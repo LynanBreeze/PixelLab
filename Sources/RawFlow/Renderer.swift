@@ -72,11 +72,36 @@ actor Renderer {
         return f
     }
 
+    /// Produces the SDR base `CIImage` for SDR soft-proofing, Gain Map extraction, and SDR export.
+    /// For Apple ProRAW (`isLocalToneMapSupported`), always decodes with `hdr = false` (`edr = 0`)
+    /// so SDR soft-proof, Gain Map SDR base, and HDR-off preview are bit-for-bit identical and match Preview.app.
+    private func sdrBaseImage(for f: CIRAWFilter, params: Params, hdrImg: CIImage, skip: RenderSkip = []) -> CIImage {
+        if f.isLocalToneMapSupported && params.hdr {
+            var sdrParams = params
+            sdrParams.hdr = false
+            if let sdrRaw = build(f, sdrParams, skip: skip) {
+                return HDRPipeline.toneMapToSDR(sdrRaw, ctx: ctx)
+            }
+        }
+        return HDRPipeline.toneMapToSDR(hdrImg, ctx: ctx)
+    }
+
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false) -> Rendered? {
-        guard let f = previewFilter(url), let img = build(f, params, skip: skip) else { return nil }
+        guard let f = previewFilter(url) else { return nil }
+        if params.hdr && sdrProof && !gainMapMask && f.isLocalToneMapSupported {
+            var sdrParams = params
+            sdrParams.hdr = false
+            guard let sdrImg = build(f, sdrParams, skip: skip) else { return nil }
+            let output = HDRPipeline.toneMapToSDR(sdrImg, ctx: ctx)
+            guard let cg = ctx.createCGImage(output, from: output.extent, format: .RGBA8,
+                                             colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
+            else { return nil }
+            return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
+        }
+        guard let img = build(f, params, skip: skip) else { return nil }
         if params.hdr && gainMapMask {
-            let sdr = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+            let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, skip: skip)
             let mask = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
                                                 headroomEV: params.hdrHeadroom, showMask: true)
             guard let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8,
@@ -87,7 +112,7 @@ actor Renderer {
         if params.hdr && !sdrProof {
             var finalImg = img
             if !params.gainMap.isIdentity {
-                let sdr = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+                let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, skip: skip)
                 finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
                                                     headroomEV: params.hdrHeadroom, showMask: false)
             }
@@ -225,8 +250,21 @@ actor Renderer {
 
         let wantsHDR = params.hdr && o.hdrMode != .sdr
         if wantsHDR {
-            let sdrBaseForGainMap = params.gainMap.isIdentity ? nil : HDRPipeline.toneMapToSDR(img, ctx: ctx)
-            if let sdrBase = sdrBaseForGainMap {
+            let needsCustomSDRBase = !params.gainMap.isIdentity || f.isLocalToneMapSupported
+            var sdrBaseForGainMap: CIImage? = nil
+            if needsCustomSDRBase {
+                var base = sdrBaseImage(for: f, params: params, hdrImg: img)
+                let baseLong = max(base.extent.width, base.extent.height)
+                if o.size != .original, CGFloat(o.size.rawValue) < baseLong {
+                    let l = CIFilter.lanczosScaleTransform()
+                    l.inputImage = base
+                    l.scale = Float(CGFloat(o.size.rawValue) / baseLong)
+                    l.aspectRatio = 1
+                    if let r = l.outputImage { base = r.cropped(to: r.extent.integral) }
+                }
+                sdrBaseForGainMap = base
+            }
+            if !params.gainMap.isIdentity, let sdrBase = sdrBaseForGainMap {
                 img = HDRPipeline.applyGainMap(hdr: img, sdr: sdrBase, params: params.gainMap,
                                                headroomEV: params.hdrHeadroom, showMask: false)
             }
@@ -278,8 +316,16 @@ actor Renderer {
             }
         }
 
-        // SDR export (unified EDR decode + HDR grading, tone-mapped cleanly to SDR)
-        let sdrImg = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+        // SDR export (ProRAW uses edr=0 base matching Preview.app; standard RAW uses unified EDR + systemToneMap)
+        var sdrImg = sdrBaseImage(for: f, params: params, hdrImg: img)
+        let sdrLong = max(sdrImg.extent.width, sdrImg.extent.height)
+        if o.size != .original, CGFloat(o.size.rawValue) < sdrLong {
+            let l = CIFilter.lanczosScaleTransform()
+            l.inputImage = sdrImg
+            l.scale = Float(CGFloat(o.size.rawValue) / sdrLong)
+            l.aspectRatio = 1
+            if let r = l.outputImage { sdrImg = r.cropped(to: r.extent.integral) }
+        }
         if o.format == .exr {
             do {
                 try ctx.writeOpenEXRRepresentation(of: sdrImg.settingProperties(ciMeta), to: out, options: [:])
@@ -722,7 +768,9 @@ actor Renderer {
         guard let f = CIRAWFilter(imageURL: url) else { return nil }
         let long = max(f.nativeSize.width, f.nativeSize.height, 1)
         f.scaleFactor = Float(min(1, 600 / long))
-        guard let img = build(f, params) else { return nil }
+        var thumbParams = params
+        if f.isLocalToneMapSupported { thumbParams.hdr = false }
+        guard let img = build(f, thumbParams) else { return nil }
         let k = min(1, 400 / max(img.extent.width, img.extent.height, 1))
         let small = HDRPipeline.toneMapToSDR(img.transformed(by: CGAffineTransform(scaleX: k, y: k)), ctx: ctx)
         return ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8,
@@ -792,10 +840,19 @@ actor Renderer {
 
     func build(_ f: CIRAWFilter, _ p: Params, skip: RenderSkip = []) -> CIImage? {
         f.exposure = Float(p.exposure)
-        // Always decode with EDR headroom so SDR and HDR share the same RAW base curve;
-        // SDR outputs are mapped back to [0, 1] via `HDRPipeline.toneMapToSDR`.
-        let decodeHeadroom = p.hdr ? p.hdrHeadroom : 2.0
-        f.extendedDynamicRangeAmount = Float(min(2.0, max(0.0, decodeHeadroom > 0 ? 0.6 + decodeHeadroom * 0.45 : 0)))
+        if f.isLocalToneMapSupported {
+            // Apple ProRAW DNGs carry an embedded Local Tone Map tuned for `extendedDynamicRangeAmount == 0`
+            // (matching macOS Preview.app). EDR > 1.0 over-attenuates ProRAW exposure and peaks, so SDR uses
+            // edr = 0 and HDR uses Apple's default EDR range (capped at 1.0) without artificial exposure offsets.
+            f.extendedDynamicRangeAmount = p.hdr && p.hdrHeadroom > 0
+                ? Float(min(1.0, max(0.0, 0.5 + p.hdrHeadroom * 0.25)))
+                : 0
+        } else {
+            // Standard camera RAWs: always decode with EDR headroom so SDR and HDR share the same RAW base curve;
+            // SDR outputs are mapped back to [0, 1] via `HDRPipeline.toneMapToSDR`.
+            let decodeHeadroom = p.hdr ? p.hdrHeadroom : 2.0
+            f.extendedDynamicRangeAmount = Float(min(2.0, max(0.0, decodeHeadroom > 0 ? 0.6 + decodeHeadroom * 0.45 : 0)))
+        }
         if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
         f.neutralTemperature = Float(p.temperature)
         f.neutralTint = Float(p.tint)
