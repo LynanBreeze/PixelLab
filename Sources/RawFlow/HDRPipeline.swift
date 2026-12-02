@@ -183,7 +183,7 @@ private final class HDRGradeKernel: CIImageProcessorKernel {
             blacks: Float(p.blacks),
             saturation: Float(p.saturation),
             vibrance: Float(p.vibrance),
-            headroomEV: Float(p.hdrHeadroom),
+            headroomEV: Float(p.hdr ? p.hdrHeadroom : 2.0),
             flags: (hasCurveOrLevels ? 1 : 0) | (hasSelective ? 2 : 0),
             dx: dx,
             dy: dy,

@@ -80,9 +80,9 @@ actor Renderer {
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
-        let output = params.hdr ? HDRPipeline.toneMapToSDR(img, ctx: ctx) : img
+        let output = HDRPipeline.toneMapToSDR(img, ctx: ctx)
         guard let cg = ctx.createCGImage(output, from: output.extent, format: .RGBA8,
-                                         colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+                                         colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
         else { return nil }
         return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: params.hdr) : nil)
     }
@@ -104,8 +104,11 @@ actor Renderer {
                                               colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true) {
                     out[s.id] = cg
                 }
-            } else if let cg = ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8, colorSpace: cs) {
-                out[s.id] = cg
+            } else {
+                let mapped = HDRPipeline.toneMapToSDR(small, ctx: ctx)
+                if let cg = ctx.createCGImage(mapped, from: mapped.extent.integral, format: .RGBA8, colorSpace: cs, deferred: false) {
+                    out[s.id] = cg
+                }
             }
         }
         return Templates(images: out)
@@ -254,8 +257,8 @@ actor Renderer {
             }
         }
 
-        // SDR export (or HDR photo tone-mapped to SDR)
-        let sdrImg = params.hdr ? HDRPipeline.toneMapToSDR(img, ctx: ctx) : img
+        // SDR export (unified EDR decode + HDR grading, tone-mapped cleanly to SDR)
+        let sdrImg = HDRPipeline.toneMapToSDR(img, ctx: ctx)
         if o.format == .exr {
             do {
                 try ctx.writeOpenEXRRepresentation(of: sdrImg.settingProperties(ciMeta), to: out, options: [:])
@@ -700,10 +703,9 @@ actor Renderer {
         f.scaleFactor = Float(min(1, 600 / long))
         guard let img = build(f, params) else { return nil }
         let k = min(1, 400 / max(img.extent.width, img.extent.height, 1))
-        var small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
-        if params.hdr { small = HDRPipeline.toneMapToSDR(small, ctx: ctx) }
+        let small = HDRPipeline.toneMapToSDR(img.transformed(by: CGAffineTransform(scaleX: k, y: k)), ctx: ctx)
         return ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8,
-                                 colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
+                                 colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
     }
 
     static func downscale(_ cg: CGImage, maxEdge: Int) -> CGImage? {
@@ -753,15 +755,6 @@ actor Renderer {
 
     // MARK: processing graph
 
-    private var lutCache: (ColorGrade, Data)?
-
-    private func lut(_ g: ColorGrade) -> Data {
-        if let c = lutCache, c.0 == g { return c.1 }
-        let d = Grading.lut(g)
-        lutCache = (g, d)
-        return d
-    }
-
     /// Angle in degrees to put into `straighten` so the horizon is level, or nil.
     func detectHorizon(url: URL, params: Params) -> Double? {
         var p = params
@@ -778,9 +771,10 @@ actor Renderer {
 
     func build(_ f: CIRAWFilter, _ p: Params, skip: RenderSkip = []) -> CIImage? {
         f.exposure = Float(p.exposure)
-        f.extendedDynamicRangeAmount = p.hdr
-            ? Float(min(2.0, max(0.0, p.hdrHeadroom > 0 ? 0.6 + p.hdrHeadroom * 0.45 : 0)))
-            : 0
+        // Always decode with EDR headroom so SDR and HDR share the same RAW base curve;
+        // SDR outputs are mapped back to [0, 1] via `HDRPipeline.toneMapToSDR`.
+        let decodeHeadroom = p.hdr ? p.hdrHeadroom : 2.0
+        f.extendedDynamicRangeAmount = Float(min(2.0, max(0.0, decodeHeadroom > 0 ? 0.6 + decodeHeadroom * 0.45 : 0)))
         if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
         f.neutralTemperature = Float(p.temperature)
         f.neutralTint = Float(p.tint)
@@ -805,49 +799,9 @@ actor Renderer {
             )
         }
 
-        if p.hdr {
-            // Fused GPU HDR kernel keeps >1.0 highlight headroom unclamped through
-            // tone, saturation/vibrance, curves/levels, selective colour, and knee roll-off.
-            img = HDRPipeline.apply(img, params: p)
-        } else {
-            // Tone
-            if p.highlights < 0 || p.shadows != 0 {
-                let hs = CIFilter.highlightShadowAdjust()
-                hs.inputImage = img
-                hs.highlightAmount = Float(1 + min(0, p.highlights))
-                hs.shadowAmount = Float(p.shadows)
-                img = hs.outputImage ?? img
-            }
-            if p.highlights > 0 || p.whites != 0 || p.blacks != 0 {
-                let h = max(0, p.highlights)
-                img = Self.toneCurve(img, [0, max(0, 0.08 * p.blacks), 0.25 + 0.05 * p.blacks,
-                                      0.5, 0.75 + 0.05 * p.whites + 0.05 * h, min(1, 1 + 0.08 * p.whites)])
-            }
-
-            // Color
-            if p.saturation != 0 {
-                let cc = CIFilter.colorControls()
-                cc.inputImage = img
-                cc.saturation = Float(1 + p.saturation)
-                img = cc.outputImage ?? img
-            }
-            if p.vibrance != 0 {
-                let v = CIFilter.vibrance()
-                v.inputImage = img
-                v.amount = Float(p.vibrance)
-                img = v.outputImage ?? img
-            }
-
-            // Curves / levels / selective color, one LUT in sRGB-encoded space
-            if !p.grade.isIdentity {
-                let cube = CIFilter.colorCubeWithColorSpace()
-                cube.inputImage = img
-                cube.cubeDimension = Float(Grading.lutSize)
-                cube.cubeData = lut(p.grade)
-                cube.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-                img = cube.outputImage ?? img
-            }
-        }
+        // Unified GPU grading kernel in Display P3 so tone, saturation/vibrance,
+        // curves/levels, and selective colour match identically between SDR and HDR.
+        img = HDRPipeline.apply(img, params: p)
 
         // Geometry
         let turns = ((p.quarterTurns % 4) + 4) % 4
@@ -990,16 +944,5 @@ actor Renderer {
             n = min(150, max(-150, n - (-c * e0.x + a * e0.y) / det))
         }
         return (t, n)
-    }
-
-    private static func toneCurve(_ img: CIImage, _ y: [Double]) -> CIImage {
-        let t = CIFilter.toneCurve()
-        t.inputImage = img
-        t.point0 = CGPoint(x: 0, y: y[1])
-        t.point1 = CGPoint(x: 0.25, y: y[2])
-        t.point2 = CGPoint(x: 0.5, y: y[3])
-        t.point3 = CGPoint(x: 0.75, y: y[4])
-        t.point4 = CGPoint(x: 1, y: y[5])
-        return t.outputImage ?? img
     }
 }

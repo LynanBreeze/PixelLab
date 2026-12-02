@@ -483,4 +483,71 @@ struct HDRPipelineTests {
         #expect(v.scale == 1)
         #expect(v.offset == .zero)
     }
+
+    @Test("SDR preview matches HDR SDR-proof identically across saturation, vibrance, and tone")
+    func sdrMatchesHdrSoftProofAcrossSaturationAndVibrance() async throws {
+        // Create a temporary 32x32 colourful Display P3 JPEG to exercise CIRAWFilter + unified grading.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pixellab-sdr-hdr-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let w = 32, h = 32
+        var srcPx = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                srcPx[i] = UInt8(x * 8)
+                srcPx[i + 1] = UInt8(min(255, 60 + y * 6))
+                srcPx[i + 2] = UInt8(40 + ((x + y) * 3) % 160)
+                srcPx[i + 3] = 255
+            }
+        }
+        let srcCG = try #require(srcPx.withUnsafeMutableBytes { buf -> CGImage? in
+            guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                    bytesPerRow: w * 4, space: p3,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            return c.makeImage()
+        })
+        let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, srcCG, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let r = Renderer.shared
+        var base = try #require(await r.defaults(for: url))
+        base.saturation = 0.35
+        base.vibrance = 0.45
+        base.highlights = -0.25
+        base.shadows = 0.25
+
+        var sdrParams = base
+        sdrParams.hdr = false
+
+        var hdrParams = base
+        hdrParams.hdr = true
+        hdrParams.hdrHeadroom = 2.0
+
+        let sdrPrev = try #require(await r.preview(url: url, params: sdrParams, histogram: true))
+        let hdrProof = try #require(await r.preview(url: url, params: hdrParams, histogram: true, sdrProof: true))
+
+        #expect(sdrPrev.image.bitsPerComponent == 8)
+        #expect(sdrPrev.histogram?.l.count == 128)
+        #expect(sdrPrev.image.width == hdrProof.image.width)
+        #expect(sdrPrev.image.height == hdrProof.image.height)
+
+        func readRGBA(_ cg: CGImage) -> [UInt8] {
+            var out = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            out.withUnsafeMutableBytes { buf in
+                if let c = CGContext(data: buf.baseAddress, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                                     bytesPerRow: cg.width * 4, space: p3,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    c.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                }
+            }
+            return out
+        }
+
+        let a = readRGBA(sdrPrev.image)
+        let b = readRGBA(hdrProof.image)
+        let maxDiff = zip(a, b).map { abs(Int($0) - Int($1)) }.max() ?? 255
+        #expect(maxDiff <= 1)
+    }
 }
