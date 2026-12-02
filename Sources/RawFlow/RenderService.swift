@@ -54,6 +54,7 @@ final class RenderService {
         let url = item.url
         let saved = await Task.detached(priority: .userInitiated) { SettingsStore.read(url, base: d) }.value
         item.defaults = d
+        item.openedParams = saved ?? d
         // An edit (paste, sync, agent) that landed before loading finished wins.
         let edited = item.params != Params()
         if !edited { item.params = saved ?? d }

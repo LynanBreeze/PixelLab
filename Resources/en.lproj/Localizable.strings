@@ -308,3 +308,7 @@
 "已采样绿边 %.0f°" = "Sampled green fringe %.0f°";
 "此处不是彩色边缘，请点击紫边或绿边" = "Not a colored fringe — click a purple or green edge";
 "此处色相不在紫边/绿边范围内" = "Sampled hue is outside purple/green fringe range";
+"恢复到打开状态" = "Reset to Open";
+"确定将当前照片的所有调整恢复到本次打开时的状态吗？" = "Reset all adjustments on this photo to how it was when opened?";
+"确定将选中的 %d 张照片恢复到本次打开时的状态吗？" = "Reset all adjustments on the %d selected photos to how they were when opened?";
+"取消" = "Cancel";

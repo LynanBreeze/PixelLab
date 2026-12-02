@@ -84,6 +84,28 @@ final class AppModel {
         }
     }
 
+    var canResetToOpen: Bool {
+        selectedItems.contains { item in
+            guard let opened = item.openedParams ?? item.defaults else { return false }
+            return item.params != opened
+        }
+    }
+
+    func resetSelectedToOpen() {
+        let items = selectedItems.filter { item in
+            guard let opened = item.openedParams ?? item.defaults else { return false }
+            return item.params != opened
+        }
+        guard !items.isEmpty else { return }
+        record(nil, items: items)
+        for item in items {
+            if let opened = item.openedParams ?? item.defaults {
+                item.params = opened
+            }
+        }
+        RenderService.shared.render(items)
+    }
+
     /// Settings copied from the library context menu.
     var copiedParams: Params?
 

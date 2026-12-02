@@ -8,6 +8,7 @@ struct SideRail: View {
     @Environment(AppModel.self) var model
     @Environment(\.openWindow) private var openWindow
     @Namespace private var ns
+    @State private var showResetToOpenConfirm = false
 
     var body: some View {
         @Bindable var model = model
@@ -32,6 +33,11 @@ struct SideRail: View {
                         .disabled(!model.canUndo)
                     button("arrow.uturn.forward", help: L("重做 ⇧⌘Z"), on: false) { model.redo() }
                         .disabled(!model.canRedo)
+                    Divider().frame(width: 24).padding(.vertical, 1)
+                    button("arrow.counterclockwise", help: L("恢复到打开状态"), on: false) {
+                        showResetToOpenConfirm = true
+                    }
+                    .disabled(!model.canResetToOpen)
                 }
 
                 group {
@@ -72,6 +78,19 @@ struct SideRail: View {
         .padding(.vertical, 12)
         .onChange(of: model.exportRequested) { _, v in
             if v { openWindow(id: "export"); model.exportRequested = false }
+        }
+        .alert(L("恢复到打开状态"), isPresented: $showResetToOpenConfirm) {
+            Button(L("恢复到打开状态"), role: .destructive) {
+                model.resetSelectedToOpen()
+            }
+            Button(L("取消"), role: .cancel) {}
+        } message: {
+            let count = model.selectedItems.count
+            if count > 1 {
+                Text(L("确定将选中的 %d 张照片恢复到本次打开时的状态吗？", count))
+            } else {
+                Text(L("确定将当前照片的所有调整恢复到本次打开时的状态吗？"))
+            }
         }
         .onAppear {
             if Agent.loadSettings() == nil && !UserDefaults.standard.bool(forKey: "api.promptedOnce") {

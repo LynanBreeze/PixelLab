@@ -69,6 +69,8 @@ final class ImageItem: Identifiable {
     var settingsLoaded = false
     /// As-shot values read from the RAW; nil until the file is decoded.
     var defaults: Params?
+    /// Parameters when the photo was opened in this session (saved sidecar if any, else `defaults`).
+    var openedParams: Params?
     var thumbnail: NSImage?
     var preview: CGImage?
     var before: CGImage?
