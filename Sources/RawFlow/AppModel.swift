@@ -101,20 +101,48 @@ final class AppModel {
         }
     }
 
-    var canResetToOpen: Bool {
+    var canResetToOriginal: Bool {
         selectedItems.contains { item in
-            guard let opened = item.openedParams ?? item.defaults else { return false }
-            return item.params != opened
+            guard let defaults = item.defaults else { return false }
+            return item.params != defaults
         }
     }
 
-    func resetSelectedToOpen() {
+    var canResetToLastSaved: Bool {
+        selectedItems.contains { item in
+            guard let opened = item.openedParams, let defaults = item.defaults else { return false }
+            return opened != defaults && item.params != opened
+        }
+    }
+
+    var canResetSelected: Bool {
+        canResetToOriginal || canResetToLastSaved
+    }
+
+    func resetSelectedToOriginal() {
+        let items = selectedItems.filter { item in
+            guard let defaults = item.defaults else { return false }
+            return item.params != defaults
+        }
+        guard !items.isEmpty else { return }
+        record(nil, items: items)
+        selectedHealSpotID = nil
+        for item in items {
+            if let defaults = item.defaults {
+                item.params = defaults
+            }
+        }
+        RenderService.shared.render(items)
+    }
+
+    func resetSelectedToLastSaved() {
         let items = selectedItems.filter { item in
             guard let opened = item.openedParams ?? item.defaults else { return false }
             return item.params != opened
         }
         guard !items.isEmpty else { return }
         record(nil, items: items)
+        selectedHealSpotID = nil
         for item in items {
             if let opened = item.openedParams ?? item.defaults {
                 item.params = opened

@@ -8,7 +8,7 @@ struct SideRail: View {
     @Environment(AppModel.self) var model
     @Environment(\.openWindow) private var openWindow
     @Namespace private var ns
-    @State private var showResetToOpenConfirm = false
+    @State private var showResetConfirm = false
 
     var body: some View {
         @Bindable var model = model
@@ -34,10 +34,10 @@ struct SideRail: View {
                     button("arrow.uturn.forward", help: L("重做 ⇧⌘Z"), on: false) { model.redo() }
                         .disabled(!model.canRedo)
                     Divider().frame(width: 24).padding(.vertical, 1)
-                    button("arrow.counterclockwise", help: L("恢复到打开状态"), on: false) {
-                        showResetToOpenConfirm = true
+                    button("arrow.counterclockwise", help: L("重置调整"), on: false) {
+                        showResetConfirm = true
                     }
-                    .disabled(!model.canResetToOpen)
+                    .disabled(!model.canResetSelected)
                 }
 
                 group {
@@ -79,17 +79,39 @@ struct SideRail: View {
         .onChange(of: model.exportRequested) { _, v in
             if v { openWindow(id: "export"); model.exportRequested = false }
         }
-        .alert(L("恢复到打开状态"), isPresented: $showResetToOpenConfirm) {
-            Button(L("恢复到打开状态"), role: .destructive) {
-                model.resetSelectedToOpen()
+        .alert(L("重置调整"), isPresented: $showResetConfirm) {
+            if model.canResetToOriginal {
+                Button(L("恢复为初始值"), role: .destructive) {
+                    model.resetSelectedToOriginal()
+                }
+            }
+            if model.canResetToLastSaved {
+                Button(L("恢复到上次修改")) {
+                    model.resetSelectedToLastSaved()
+                }
             }
             Button(L("取消"), role: .cancel) {}
         } message: {
             let count = model.selectedItems.count
-            if count > 1 {
-                Text(L("确定将选中的 %d 张照片恢复到本次打开时的状态吗？", count))
+            let both = model.canResetToOriginal && model.canResetToLastSaved
+            if both {
+                if count > 1 {
+                    Text(L("选择要将选中的 %d 张照片恢复到的状态。", count))
+                } else {
+                    Text(L("选择要将当前照片恢复到的状态。"))
+                }
+            } else if model.canResetToOriginal {
+                if count > 1 {
+                    Text(L("确定将选中的 %d 张照片恢复为未调整的原始状态吗？", count))
+                } else {
+                    Text(L("确定将当前照片的所有调整恢复为未调整的原始状态吗？"))
+                }
             } else {
-                Text(L("确定将当前照片的所有调整恢复到本次打开时的状态吗？"))
+                if count > 1 {
+                    Text(L("确定将选中的 %d 张照片恢复到本次打开时的上次修改状态吗？", count))
+                } else {
+                    Text(L("确定将当前照片恢复到本次打开时的上次修改状态吗？"))
+                }
             }
         }
         .onAppear {
