@@ -918,4 +918,113 @@ struct HDRPipelineTests {
         #expect(a.historyIndex == 0)
         #expect(abs(a.history[0].params.temperature - 6400) < 1e-6)
     }
+
+    @Test("HDRPipeline.dehaze removes haze, adds haze when negative, and preserves HDR highlights")
+    func dehazePipeline() throws {
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace])
+        func sampleRGB(_ img: CIImage, x: Int, yTopDown: Int) -> SIMD3<Float> {
+            let yCI = Int(img.extent.height) - 1 - yTopDown
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(img, toBitmap: &px, rowBytes: 16,
+                       bounds: CGRect(x: x, y: yCI, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return SIMD3<Float>(px[0], px[1], px[2])
+        }
+
+        // Synthetic hazy scene: dark hazy foreground (left) + bright hazy sky (right) + HDR sun spot
+        let w = 64.0, h = 64.0
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let hazyFg = CIImage(color: CIColor(red: 0.20, green: 0.24, blue: 0.22, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: h))
+        let hazySky = CIImage(color: CIColor(red: 0.72, green: 0.76, blue: 0.80, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 32, y: 0, width: 32, height: h))
+        let hdrSun = CIImage(color: CIColor(red: 2.5, green: 2.3, blue: 2.0, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 44, y: 44, width: 12, height: 12))
+        let scene = hdrSun.composited(over: hazySky.composited(over: hazyFg)).cropped(to: rect)
+
+        let origFg = sampleRGB(scene, x: 10, yTopDown: 32)
+        let origSky = sampleRGB(scene, x: 50, yTopDown: 48)
+        let origSun = sampleRGB(scene, x: 50, yTopDown: 14)
+
+        // 1. Positive dehaze deepens lifted hazy foreground and increases foreground-to-sky contrast
+        let dehazed = HDRPipeline.dehaze(scene, amount: 0.75)
+        let dhFg = sampleRGB(dehazed, x: 10, yTopDown: 32)
+        let dhSky = sampleRGB(dehazed, x: 50, yTopDown: 48)
+        let dhSun = sampleRGB(dehazed, x: 50, yTopDown: 14)
+        #expect(dhFg.x < origFg.x - 0.05)
+        #expect((dhSky.x - dhFg.x) > (origSky.x - origFg.x))
+        // HDR specular peak (> 1.0) is preserved without clipping to SDR
+        #expect(dhSun.x > 2.0 && origSun.x > 2.0)
+
+        // 2. Negative dehaze adds atmospheric haze (lifts foreground brightness)
+        let hazed = HDRPipeline.dehaze(scene, amount: -0.75)
+        let hzFg = sampleRGB(hazed, x: 10, yTopDown: 32)
+        #expect(hzFg.x > origFg.x + 0.05)
+
+        // 3. Params Codable round-trip & HistoryDescriber
+        var p = Params()
+        p.dehaze = 0.45
+        let decoded = try JSONDecoder().decode(Params.self, from: JSONEncoder().encode(p))
+        #expect(abs(decoded.dehaze - 0.45) < 1e-6)
+        let desc = HistoryDescriber.describe(from: Params(), to: p)
+        #expect(desc.detail == "+45")
+    }
+
+    @Test("HDRPipeline.textureClarity enhances/smooths micro-detail and midtone contrast while preserving HDR")
+    func textureClarityPipeline() throws {
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace])
+        func sampleRGB(_ img: CIImage, x: Int, yTopDown: Int) -> SIMD3<Float> {
+            let yCI = Int(img.extent.height) - 1 - yTopDown
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(img, toBitmap: &px, rowBytes: 16,
+                       bounds: CGRect(x: x, y: yCI, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return SIMD3<Float>(px[0], px[1], px[2])
+        }
+
+        // 128x128 midtone background with a 4x4 fine texture dot, a 28x28 medium patch, and an HDR highlight
+        let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let bg = CIImage(color: CIColor(red: 0.22, green: 0.22, blue: 0.22, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: rect)
+        let fineDot = CIImage(color: CIColor(red: 0.34, green: 0.34, blue: 0.34, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 24, y: 96, width: 4, height: 4)) // yTopDown ~ 30
+        let medPatch = CIImage(color: CIColor(red: 0.36, green: 0.36, blue: 0.36, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 68, y: 48, width: 28, height: 28)) // yTopDown ~ 66
+        let hdrSpot = CIImage(color: CIColor(red: 2.6, green: 2.4, blue: 2.2, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 100, y: 100, width: 14, height: 14)) // yTopDown ~ 20
+        let scene = hdrSpot
+            .composited(over: medPatch.composited(over: fineDot.composited(over: bg)))
+            .cropped(to: rect)
+
+        let origDot = sampleRGB(scene, x: 26, yTopDown: 30)
+        let origPatch = sampleRGB(scene, x: 82, yTopDown: 66)
+        let origFlat = sampleRGB(scene, x: 10, yTopDown: 110)
+
+        // Positive texture boosts the fine dot, leaves flat region unchanged, preserves HDR
+        let texPos = HDRPipeline.textureClarity(scene, texture: 0.9, clarity: 0.0)
+        #expect(sampleRGB(texPos, x: 26, yTopDown: 30).x > origDot.x + 0.01)
+        #expect(abs(sampleRGB(texPos, x: 10, yTopDown: 110).x - origFlat.x) < 0.005)
+        #expect(sampleRGB(texPos, x: 106, yTopDown: 20).x > 2.0)
+
+        // Negative texture smooths the fine dot toward background
+        let texNeg = HDRPipeline.textureClarity(scene, texture: -0.9, clarity: 0.0)
+        #expect(sampleRGB(texNeg, x: 26, yTopDown: 30).x < origDot.x - 0.01)
+
+        // Positive clarity boosts midtone local contrast of the medium patch
+        let clarPos = HDRPipeline.textureClarity(scene, texture: 0.0, clarity: 0.9)
+        #expect(sampleRGB(clarPos, x: 82, yTopDown: 66).x > origPatch.x + 0.02)
+        #expect(sampleRGB(clarPos, x: 106, yTopDown: 20).x > 2.0)
+
+        // Negative clarity softens the medium patch
+        let clarNeg = HDRPipeline.textureClarity(scene, texture: 0.0, clarity: -0.9)
+        #expect(sampleRGB(clarNeg, x: 82, yTopDown: 66).x < origPatch.x - 0.02)
+
+        // Params Codable round-trip
+        var p = Params()
+        p.texture = 0.35
+        p.clarity = -0.25
+        let decoded = try JSONDecoder().decode(Params.self, from: JSONEncoder().encode(p))
+        #expect(abs(decoded.texture - 0.35) < 1e-6)
+        #expect(abs(decoded.clarity - (-0.25)) < 1e-6)
+    }
 }

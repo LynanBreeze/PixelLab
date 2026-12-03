@@ -160,6 +160,149 @@ enum HDRPipeline {
         return img
     }
 
+    /// Camera Raw-style HDR-safe Dehaze (-1…1) using Dark Channel Prior atmospheric scattering
+    /// with Fast Guided Filter edge-preserving transmission refinement.
+    /// Positive values remove atmospheric haze and restore depth/contrast; negative values add mist.
+    static func dehaze(_ img: CIImage, amount: Double) -> CIImage {
+        let amt = Float(min(1.0, max(-1.0, amount)))
+        guard abs(amt) > 0.001 else { return img }
+        let e = img.extent
+        let longEdge = max(e.width, e.height)
+        guard longEdge >= 4 else { return img }
+
+        // Downsample to <= 384px for fast, resolution-independent airlight & guided transmission.
+        let scale = min(1.0, 384.0 / longEdge)
+        let small: CIImage
+        if scale < 0.999 {
+            let scaled = img.clampedToExtent()
+                .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
+                    .concatenating(CGAffineTransform(scaleX: scale, y: scale)))
+            let sw = max(4, (e.width * scale).rounded())
+            let sh = max(4, (e.height * scale).rounded())
+            small = scaled.cropped(to: CGRect(x: 0, y: 0, width: sw, height: sh))
+        } else {
+            small = img.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+        }
+        let sr = small.extent
+        let smallLong = max(sr.width, sr.height)
+
+        // 1. Estimate global atmospheric light A via dark-channel-weighted average (pure GPU, no readback).
+        guard let airWeighted = try? DehazeAirWeightKernel.apply(withExtent: sr, inputs: [small], arguments: [:]) else {
+            return img
+        }
+        let areaAvg = CIFilter.areaAverage()
+        areaAvg.inputImage = airWeighted
+        areaAvg.extent = sr
+        guard let air1x1 = areaAvg.outputImage else { return img }
+        let airFieldSmall = air1x1.clampedToExtent().cropped(to: sr)
+        let airFieldFull = air1x1.clampedToExtent().cropped(to: e)
+
+        // 2. Normalized dark channel + local patch minimum.
+        guard let darkNorm = try? DehazeDarkNormKernel.apply(withExtent: sr, inputs: [small, airFieldSmall], arguments: [:]) else {
+            return img
+        }
+        let morph = CIFilter.morphologyMinimum()
+        morph.inputImage = darkNorm.clampedToExtent()
+        morph.radius = Float(max(2.0, (smallLong * 0.013).rounded()))
+        guard let minDark = morph.outputImage?.cropped(to: sr) else { return img }
+
+        // 3. Fast Guided Filter on transmission map (zero-halo edge preservation).
+        guard let gtPack = try? DehazeGuidedPackKernel.apply(
+            withExtent: sr,
+            inputs: [darkNorm, minDark],
+            arguments: ["amount": amt]
+        ) else { return img }
+
+        let sigma = Double(max(2.0, smallLong * 0.032))
+        let meanPack = gtPack.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: sr)
+        guard let ab = try? DehazeGuidedABKernel.apply(withExtent: sr, inputs: [meanPack], arguments: [:]) else {
+            return img
+        }
+        let meanABSmall = ab.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: sr)
+
+        // Upscale smooth (meanA, meanB) coefficients back to full resolution.
+        let sx = e.width / max(1.0, sr.width)
+        let sy = e.height / max(1.0, sr.height)
+        let meanABFull = meanABSmall.clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: sx, y: sy)
+                .concatenating(CGAffineTransform(translationX: e.minX, y: e.minY)))
+            .cropped(to: e)
+
+        // 4. Full-resolution atmospheric scattering recovery / veil synthesis (HDR-safe).
+        if let res = try? DehazeApplyKernel.apply(
+            withExtent: e,
+            inputs: [img, meanABFull, airFieldFull],
+            arguments: ["amount": amt]
+        ) {
+            return res
+        }
+        return img
+    }
+
+    /// Camera Raw-style HDR-safe Texture (-1…1, micro-detail band-pass) and Clarity (-1…1,
+    /// midtone local contrast) with edge-aware halo suppression.
+    static func textureClarity(_ img: CIImage, texture: Double, clarity: Double) -> CIImage {
+        let tex = Float(min(1.0, max(-1.0, texture)))
+        let clar = Float(min(1.0, max(-1.0, clarity)))
+        guard abs(tex) > 0.001 || abs(clar) > 0.001 else { return img }
+        let e = img.extent
+        let longEdge = max(e.width, e.height)
+        guard longEdge >= 4 else { return img }
+
+        let clamped = img.clampedToExtent()
+        // Texture band: fine vs medium Gaussian on perceptual luminance (resolution-relative)
+        let fineBlur: CIImage
+        let medBlur: CIImage
+        if abs(tex) > 0.001 {
+            let sFine = min(4.5, max(1.0, longEdge * 0.0012))
+            let sMed = min(14.0, max(3.5, longEdge * 0.0045))
+            fineBlur = clamped.applyingGaussianBlur(sigma: sFine).cropped(to: e)
+            medBlur = clamped.applyingGaussianBlur(sigma: sMed).cropped(to: e)
+        } else {
+            fineBlur = img
+            medBlur = img
+        }
+
+        // Clarity band: broad local contrast Gaussian (computed at downsampled scale for O(1) speed on huge exports)
+        let clarBlur: CIImage
+        if abs(clar) > 0.001 {
+            let scale = min(1.0, 512.0 / longEdge)
+            if scale < 0.999 {
+                let small = clamped
+                    .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
+                        .concatenating(CGAffineTransform(scaleX: scale, y: scale)))
+                let sw = max(4, (e.width * scale).rounded())
+                let sh = max(4, (e.height * scale).rounded())
+                let sr = CGRect(x: 0, y: 0, width: sw, height: sh)
+                let sigmaSmall = max(4.0, max(sw, sh) * 0.035)
+                let blurredSmall = small.cropped(to: sr)
+                    .clampedToExtent()
+                    .applyingGaussianBlur(sigma: sigmaSmall)
+                    .cropped(to: sr)
+                let sx = e.width / max(1.0, sw)
+                let sy = e.height / max(1.0, sh)
+                clarBlur = blurredSmall.clampedToExtent()
+                    .transformed(by: CGAffineTransform(scaleX: sx, y: sy)
+                        .concatenating(CGAffineTransform(translationX: e.minX, y: e.minY)))
+                    .cropped(to: e)
+            } else {
+                let sigma = min(80.0, max(10.0, longEdge * 0.035))
+                clarBlur = clamped.applyingGaussianBlur(sigma: sigma).cropped(to: e)
+            }
+        } else {
+            clarBlur = img
+        }
+
+        if let res = try? TextureClarityKernel.apply(
+            withExtent: e,
+            inputs: [img, fineBlur, medBlur, clarBlur],
+            arguments: ["texture": tex, "clarity": clar]
+        ) {
+            return res
+        }
+        return img
+    }
+
     /// Maps an extended-linear HDR image to SDR `[0, 1]` using Apple's system tone mapper.
     static func toneMapToSDR(_ img: CIImage, ctx: CIContext) -> CIImage {
         let tagged = ctx.calculateHDRStats(for: img) ?? img
@@ -1534,6 +1677,407 @@ private final class SpotVizKernel: CIImageProcessorKernel {
         float edge = clamp(fabs(yA - yB) * 18.0f, 0.0f, 1.0f);
         float lin = edge <= 0.04045f ? edge / 12.92f : pow((edge + 0.055f) / 1.055f, 2.4f);
         outTex.write(float4(lin, lin, lin, 1.0f), gid);
+    }
+    """
+}
+
+// MARK: - Camera Raw-style Fast Guided-Filter Dark Channel Dehaze
+
+private enum DehazeShaders {
+    static let library: MTLLibrary? = {
+        guard let dev = HDRPipeline.device else { return nil }
+        return try? dev.makeLibrary(source: mslSource, options: nil)
+    }()
+
+    static func pipeline(_ name: String) -> MTLComputePipelineState? {
+        guard let dev = HDRPipeline.device,
+              let fn = library?.makeFunction(name: name) else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }
+
+    static let airWeight = pipeline("dehazeAirWeight")
+    static let darkNorm = pipeline("dehazeDarkNorm")
+    static let guidedPack = pipeline("dehazeGuidedPack")
+    static let guidedAB = pipeline("dehazeGuidedAB")
+    static let apply = pipeline("dehazeApply")
+
+    struct Uniforms {
+        var dx0: Int32 = 0; var dy0: Int32 = 0
+        var dx1: Int32 = 0; var dy1: Int32 = 0
+        var dx2: Int32 = 0; var dy2: Int32 = 0
+        var amount: Float = 0
+    }
+
+    static func dispatch(pso: MTLComputePipelineState?,
+                         inputs: [CIImageProcessorInput]?,
+                         output: CIImageProcessorOutput,
+                         amount: Float = 0) {
+        guard let pso, let inputs, !inputs.isEmpty,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = Uniforms(amount: amount)
+        enc.setComputePipelineState(pso)
+        for (idx, inp) in inputs.enumerated() {
+            guard let tex = inp.metalTexture else { enc.endEncoding(); return }
+            enc.setTexture(tex, index: idx)
+            let dx = Int32((output.region.minX - inp.region.minX).rounded())
+            let dy = Int32((inp.region.maxY - output.region.maxY).rounded())
+            if idx == 0 { u.dx0 = dx; u.dy0 = dy }
+            else if idx == 1 { u.dx1 = dx; u.dy1 = dy }
+            else if idx == 2 { u.dx2 = dx; u.dy2 = dy }
+        }
+        enc.setTexture(outTex, index: inputs.count)
+        enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct DehazeUniforms {
+        int dx0; int dy0;
+        int dx1; int dy1;
+        int dx2; int dy2;
+        float amount;
+    };
+
+    constant float3 kLumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+
+    inline float linToPerc(float x) {
+        float ax = clamp(x, 0.0f, 1.0f);
+        return ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
+    }
+
+    inline float3 linToPerc3(float3 c) {
+        return float3(linToPerc(c.r), linToPerc(c.g), linToPerc(c.b));
+    }
+
+    inline float percToLin(float u) {
+        float au = max(0.0f, u);
+        return au <= 0.04045f ? au / 12.92f : pow((au + 0.055f) / 1.055f, 2.4f);
+    }
+
+    inline float3 percToLin3(float3 c) {
+        return float3(percToLin(c.r), percToLin(c.g), percToLin(c.b));
+    }
+
+    inline float3 resolveAirlight(float4 airAvg) {
+        float3 A = airAvg.a > 1e-5f ? (airAvg.rgb / airAvg.a) : float3(0.92f);
+        A = clamp(A, float3(0.72f), float3(0.98f));
+        float aLuma = dot(A, kLumaW);
+        return mix(A, float3(aLuma), 0.35f);
+    }
+
+    inline uint2 sampleCoord(uint2 gid, int dx, int dy, texture2d<float, access::read> tex) {
+        int x = clamp(int(gid.x) + dx, 0, int(tex.get_width()) - 1);
+        int y = clamp(int(gid.y) + dy, 0, int(tex.get_height()) - 1);
+        return uint2(x, y);
+    }
+
+    kernel void dehazeAirWeight(texture2d<float, access::read> inTex [[texture(0)]],
+                                texture2d<float, access::write> outTex [[texture(1)]],
+                                constant DehazeUniforms &u [[buffer(0)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float3 p = linToPerc3(inTex.read(sampleCoord(gid, u.dx0, u.dy0, inTex)).rgb);
+        float d = min(p.r, min(p.g, p.b));
+        float w = pow(clamp(d, 0.0f, 1.0f), 6.0f);
+        outTex.write(float4(p * w, w), gid);
+    }
+
+    kernel void dehazeDarkNorm(texture2d<float, access::read> inTex [[texture(0)]],
+                               texture2d<float, access::read> airTex [[texture(1)]],
+                               texture2d<float, access::write> outTex [[texture(2)]],
+                               constant DehazeUniforms &u [[buffer(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float3 p = linToPerc3(inTex.read(sampleCoord(gid, u.dx0, u.dy0, inTex)).rgb);
+        float3 A = resolveAirlight(airTex.read(sampleCoord(gid, u.dx1, u.dy1, airTex)));
+        float3 norm = p / max(A, float3(0.1f));
+        float dNorm = clamp(min(norm.r, min(norm.g, norm.b)), 0.0f, 1.0f);
+        float G = dot(p, kLumaW);
+        outTex.write(float4(dNorm, G, G * G, 1.0f), gid);
+    }
+
+    kernel void dehazeGuidedPack(texture2d<float, access::read> darkNormTex [[texture(0)]],
+                                 texture2d<float, access::read> minDarkTex [[texture(1)]],
+                                 texture2d<float, access::write> outTex [[texture(2)]],
+                                 constant DehazeUniforms &u [[buffer(0)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float4 dn = darkNormTex.read(sampleCoord(gid, u.dx0, u.dy0, darkNormTex));
+        float minD = minDarkTex.read(sampleCoord(gid, u.dx1, u.dy1, minDarkTex)).r;
+        float G = dn.g;
+        float tRaw;
+        if (u.amount >= 0.0f) {
+            float omega = 0.88f * clamp(u.amount, 0.0f, 1.0f);
+            tRaw = clamp(1.0f - omega * minD, 0.22f, 1.0f);
+        } else {
+            float k = clamp(-u.amount, 0.0f, 1.0f);
+            tRaw = clamp(1.0f - 0.65f * k * (0.45f + 0.55f * minD), 0.25f, 1.0f);
+        }
+        outTex.write(float4(G, tRaw, G * G, G * tRaw), gid);
+    }
+
+    kernel void dehazeGuidedAB(texture2d<float, access::read> meanTex [[texture(0)]],
+                               texture2d<float, access::write> outTex [[texture(1)]],
+                               constant DehazeUniforms &u [[buffer(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float4 m = meanTex.read(sampleCoord(gid, u.dx0, u.dy0, meanTex));
+        float meanG = m.r;
+        float meanT = m.g;
+        float meanGG = m.b;
+        float meanGT = m.a;
+        float varG = max(meanGG - meanG * meanG, 0.0f);
+        float covGT = meanGT - meanG * meanT;
+        float a = covGT / (varG + 0.015f);
+        float b = meanT - a * meanG;
+        outTex.write(float4(a, b, 0.0f, 1.0f), gid);
+    }
+
+    kernel void dehazeApply(texture2d<float, access::read> imgTex [[texture(0)]],
+                            texture2d<float, access::read> abTex [[texture(1)]],
+                            texture2d<float, access::read> airTex [[texture(2)]],
+                            texture2d<float, access::write> outTex [[texture(3)]],
+                            constant DehazeUniforms &u [[buffer(0)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float4 px = imgTex.read(sampleCoord(gid, u.dx0, u.dy0, imgTex));
+        float2 ab = abTex.read(sampleCoord(gid, u.dx1, u.dy1, abTex)).rg;
+        float3 A = resolveAirlight(airTex.read(sampleCoord(gid, u.dx2, u.dy2, airTex)));
+
+        float3 rgb = px.rgb;
+        float3 hdrExcess = max(rgb - float3(1.0f), float3(0.0f));
+        float3 p = linToPerc3(rgb);
+        float G = dot(p, kLumaW);
+
+        float3 resPerc;
+        if (u.amount >= 0.0f) {
+            float t = clamp(ab.x * G + ab.y, 0.22f, 1.0f);
+            float3 J = (p - A) / t + A;
+            // Smooth shadow toe to avoid hard black clipping on heavy haze removal
+            float3 softJ = max(J, float3(0.0f));
+            float3 toe = select(softJ, softJ * softJ / 0.06f * 0.5f + softJ * 0.5f, softJ < float3(0.06f));
+            resPerc = clamp(mix(softJ, toe, 0.25f * u.amount), float3(0.0f), float3(1.0f));
+        } else {
+            float t = clamp(ab.x * G + ab.y, 0.25f, 1.0f);
+            float3 veil = mix(A, float3(0.92f), 0.5f);
+            resPerc = clamp(p * t + veil * (1.0f - t), float3(0.0f), float3(1.0f));
+        }
+
+        float3 outLin = percToLin3(resPerc) + hdrExcess;
+        outTex.write(float4(outLin, px.a), gid);
+    }
+    """
+}
+
+private final class DehazeAirWeightKernel: CIImageProcessorKernel {
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?, output: CIImageProcessorOutput) throws {
+        DehazeShaders.dispatch(pso: DehazeShaders.airWeight, inputs: inputs, output: output)
+    }
+}
+
+private final class DehazeDarkNormKernel: CIImageProcessorKernel {
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?, output: CIImageProcessorOutput) throws {
+        DehazeShaders.dispatch(pso: DehazeShaders.darkNorm, inputs: inputs, output: output)
+    }
+}
+
+private final class DehazeGuidedPackKernel: CIImageProcessorKernel {
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?, output: CIImageProcessorOutput) throws {
+        let amt = arguments?["amount"] as? Float ?? 0
+        DehazeShaders.dispatch(pso: DehazeShaders.guidedPack, inputs: inputs, output: output, amount: amt)
+    }
+}
+
+private final class DehazeGuidedABKernel: CIImageProcessorKernel {
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?, output: CIImageProcessorOutput) throws {
+        DehazeShaders.dispatch(pso: DehazeShaders.guidedAB, inputs: inputs, output: output)
+    }
+}
+
+private final class DehazeApplyKernel: CIImageProcessorKernel {
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?, output: CIImageProcessorOutput) throws {
+        let amt = arguments?["amount"] as? Float ?? 0
+        DehazeShaders.dispatch(pso: DehazeShaders.apply, inputs: inputs, output: output, amount: amt)
+    }
+}
+
+// MARK: - Camera Raw-style Texture & Clarity Kernel
+
+private struct TextureClarityUniforms {
+    var dx0: Int32 = 0; var dy0: Int32 = 0
+    var dx1: Int32 = 0; var dy1: Int32 = 0
+    var dx2: Int32 = 0; var dy2: Int32 = 0
+    var dx3: Int32 = 0; var dy3: Int32 = 0
+    var texture: Float = 0
+    var clarity: Float = 0
+}
+
+private final class TextureClarityKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "textureClarity") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inputs, inputs.count >= 4,
+              let t0 = inputs[0].metalTexture,
+              let t1 = inputs[1].metalTexture,
+              let t2 = inputs[2].metalTexture,
+              let t3 = inputs[3].metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = TextureClarityUniforms(
+            dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
+            dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
+            dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded()),
+            dx2: Int32((output.region.minX - inputs[2].region.minX).rounded()),
+            dy2: Int32((inputs[2].region.maxY - output.region.maxY).rounded()),
+            dx3: Int32((output.region.minX - inputs[3].region.minX).rounded()),
+            dy3: Int32((inputs[3].region.maxY - output.region.maxY).rounded()),
+            texture: arguments?["texture"] as? Float ?? 0,
+            clarity: arguments?["clarity"] as? Float ?? 0
+        )
+        enc.setComputePipelineState(pso)
+        enc.setTexture(t0, index: 0)
+        enc.setTexture(t1, index: 1)
+        enc.setTexture(t2, index: 2)
+        enc.setTexture(t3, index: 3)
+        enc.setTexture(outTex, index: 4)
+        enc.setBytes(&u, length: MemoryLayout<TextureClarityUniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct TextureClarityUniforms {
+        int dx0; int dy0;
+        int dx1; int dy1;
+        int dx2; int dy2;
+        int dx3; int dy3;
+        float texture;
+        float clarity;
+    };
+
+    constant float3 kLumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+
+    inline float linToPerc(float x) {
+        float ax = clamp(x, 0.0f, 1.0f);
+        return ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
+    }
+
+    inline float percToLin(float u) {
+        float au = max(0.0f, u);
+        return au <= 0.04045f ? au / 12.92f : pow((au + 0.055f) / 1.055f, 2.4f);
+    }
+
+    inline uint2 sampleCoord(uint2 gid, int dx, int dy, texture2d<float, access::read> tex) {
+        int x = clamp(int(gid.x) + dx, 0, int(tex.get_width()) - 1);
+        int y = clamp(int(gid.y) + dy, 0, int(tex.get_height()) - 1);
+        return uint2(x, y);
+    }
+
+    inline float percLuma(float3 rgb) {
+        float y = dot(max(rgb, float3(0.0f)), kLumaW);
+        return linToPerc(y);
+    }
+
+    kernel void textureClarity(texture2d<float, access::read> origTex [[texture(0)]],
+                               texture2d<float, access::read> fineTex [[texture(1)]],
+                               texture2d<float, access::read> medTex [[texture(2)]],
+                               texture2d<float, access::read> clarTex [[texture(3)]],
+                               texture2d<float, access::write> outTex [[texture(4)]],
+                               constant TextureClarityUniforms &u [[buffer(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float4 px = origTex.read(sampleCoord(gid, u.dx0, u.dy0, origTex));
+        float3 rgb = px.rgb;
+        float3 hdrExcess = max(rgb - float3(1.0f), float3(0.0f));
+        float3 sdrLin = clamp(rgb, float3(0.0f), float3(1.0f));
+
+        float yOrigLin = dot(sdrLin, kLumaW);
+        float yOrig = linToPerc(yOrigLin);
+        float delta = 0.0f;
+
+        // 1. Texture: medium-high frequency band-pass with strong edge-aware damping (no silhouette halos)
+        if (fabs(u.texture) > 0.001f) {
+            float yFine = percLuma(fineTex.read(sampleCoord(gid, u.dx1, u.dy1, fineTex)).rgb);
+            float yMed = percLuma(medTex.read(sampleCoord(gid, u.dx2, u.dy2, medTex)).rgb);
+            float band = yFine - yMed;
+            // Suppress large silhouette jumps so texture targets micro-detail only
+            float damped = band / (1.0f + 8.0f * fabs(band));
+            float gain = u.texture >= 0.0f ? (1.35f * u.texture) : (1.15f * u.texture);
+            delta += gain * damped;
+        }
+
+        // 2. Clarity: broad midtone local contrast with shadow/highlight rolloff and halo compression
+        if (fabs(u.clarity) > 0.001f) {
+            float yClar = percLuma(clarTex.read(sampleCoord(gid, u.dx3, u.dy3, clarTex)).rgb);
+            float band = yOrig - yClar;
+            float damped = band / (1.0f + 2.5f * fabs(band));
+            float midMask = smoothstep(0.0f, 0.22f, yOrig) * (1.0f - smoothstep(0.78f, 1.0f, yOrig));
+            float weight = 0.25f + 0.75f * midMask;
+            float gain = u.clarity >= 0.0f ? (1.15f * u.clarity) : (0.95f * u.clarity);
+            delta += gain * weight * damped;
+        }
+
+        float yNew = clamp(yOrig + delta, 0.0f, 1.0f);
+        float yNewLin = percToLin(yNew);
+        float scale = yOrigLin > 1e-4f ? clamp(yNewLin / yOrigLin, 0.25f, 3.0f) : 1.0f;
+        float3 outSdr = sdrLin * scale;
+        // Softly keep SDR channels in [0, 1] while preserving HDR excess linearly
+        outSdr = clamp(outSdr, float3(0.0f), float3(1.0f));
+        outTex.write(float4(outSdr + hdrExcess, px.a), gid);
     }
     """
 }

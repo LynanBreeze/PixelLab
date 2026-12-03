@@ -87,7 +87,7 @@ enum HistoryDescriber {
 
         // Detail
         if diff(old.sharpness, new.sharpness) { add(.detail, L("锐度"), posPct(new.sharpness), "triangle") }
-        if diff(old.detail, new.detail) { add(.detail, L("清晰度"), pct(new.detail), "triangle") }
+        if diff(old.detail, new.detail) { add(.detail, L("细节"), posPct(new.detail), "triangle") }
         if diff(old.luminanceNR, new.luminanceNR) { add(.detail, L("明度降噪"), posPct(new.luminanceNR), "sparkle") }
         if diff(old.colorNR, new.colorNR) { add(.detail, L("杂色降噪"), posPct(new.colorNR), "sparkle") }
         if diff(old.moire, new.moire) { add(.detail, L("去摩尔纹"), posPct(new.moire), "sparkle") }
@@ -103,6 +103,9 @@ enum HistoryDescriber {
         if diff(old.grainAmount, new.grainAmount) { add(.detail, L("颗粒数量"), posPct(new.grainAmount), "circle.grid.3x3") }
         if diff(old.grainSize, new.grainSize) { add(.detail, L("颗粒大小"), posPct(new.grainSize), "circle.grid.3x3") }
         if diff(old.grainRoughness, new.grainRoughness) { add(.detail, L("颗粒粗糙度"), posPct(new.grainRoughness), "circle.grid.3x3") }
+        if diff(old.texture, new.texture) { add(.detail, L("纹理"), pct(new.texture), "aqi.medium") }
+        if diff(old.clarity, new.clarity) { add(.detail, L("清晰度"), pct(new.clarity), "circle.lefthalf.filled") }
+        if diff(old.dehaze, new.dehaze) { add(.detail, L("去雾"), pct(new.dehaze), "cloud.fog") }
 
         // Transform
         if old.lensCorrection != new.lensCorrection {

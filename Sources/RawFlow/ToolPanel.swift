@@ -134,6 +134,10 @@ struct ToolPanel: View {
                 SliderRow(L("数量"), \.grainAmount, 0...1, fmt: "%.2f", centered: false)
                 SliderRow(L("大小"), \.grainSize, 0...1, fmt: "%.2f", centered: false)
                 SliderRow(L("粗糙度"), \.grainRoughness, 0...1, fmt: "%.2f", centered: false)
+                SectionHeader(title: L("效果"), icon: "cloud.fog") { model.resetGroup([\.texture, \.clarity, \.dehaze]) }.padding(.top, 10)
+                SliderRow(L("纹理"), \.texture, -1...1)
+                SliderRow(L("清晰度"), \.clarity, -1...1)
+                SliderRow(L("去雾"), \.dehaze, -1...1)
             case .transform:
                 TransformControls()
             case .gainMap:

@@ -399,3 +399,7 @@
 "蒙版画笔" = "Mask Brush";
 "蒙版不透明度" = "Mask Opacity";
 "调整蒙版" = "Adjust Mask";
+"效果" = "Effects";
+"纹理" = "Texture";
+"清晰度" = "Clarity";
+"去雾" = "Dehaze";

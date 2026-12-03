@@ -73,6 +73,13 @@ struct Params: Equatable, Sendable, Codable {
     var grainAmount = 0.0
     var grainSize = 0.3
     var grainRoughness = 0.5
+    // 效果
+    /// Micro-detail enhancement/smoothing (-1…1), Camera Raw Texture.
+    var texture = 0.0
+    /// Midtone local contrast (-1…1), Camera Raw Clarity.
+    var clarity = 0.0
+    /// Atmospheric dehaze (-1…1): positive removes haze, negative adds atmospheric haze.
+    var dehaze = 0.0
     // 变换
     var lensCorrection = true
     var quarterTurns = 0

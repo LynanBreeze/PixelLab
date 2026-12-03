@@ -21,6 +21,7 @@ enum AgentRunner {
         ("defringeRadius", \.defringeRadius, 0...1),
         ("grainAmount", \.grainAmount, 0...1), ("grainSize", \.grainSize, 0...1),
         ("grainRoughness", \.grainRoughness, 0...1),
+        ("texture", \.texture, -1...1), ("clarity", \.clarity, -1...1), ("dehaze", \.dehaze, -1...1),
         ("straighten", \.straighten, -15...15), ("vignette", \.vignette, -1...1),
     ]
     static let channels = ["rgb", "red", "green", "blue"]
@@ -376,7 +377,7 @@ enum AgentRunner {
         case "curves": p.grade.curves = ColorGrade().curves
         case "levels": p.grade.levels = ColorGrade().levels
         case "selective": p.grade.selective = ColorGrade().selective
-        case "detail": copy([\.sharpness, \.detail, \.luminanceNR, \.colorNR, \.moire, \.defringePurple, \.defringePurpleHueLo, \.defringePurpleHueHi, \.defringeGreen, \.defringeGreenHueLo, \.defringeGreenHueHi, \.defringeRadius, \.grainAmount, \.grainSize, \.grainRoughness])
+        case "detail": copy([\.sharpness, \.detail, \.luminanceNR, \.colorNR, \.moire, \.defringePurple, \.defringePurpleHueLo, \.defringePurpleHueHi, \.defringeGreen, \.defringeGreenHueLo, \.defringeGreenHueHi, \.defringeRadius, \.grainAmount, \.grainSize, \.grainRoughness, \.texture, \.clarity, \.dehaze])
         case "transform":
             p.quarterTurns = d.quarterTurns; p.flipH = d.flipH; p.straighten = d.straighten
             p.guides = d.guides; p.crop = d.crop; p.aspect = d.aspect

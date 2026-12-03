@@ -1009,6 +1009,12 @@ actor Renderer {
         // Unified GPU grading kernel in Display P3 so tone, saturation/vibrance,
         // curves/levels, and selective colour match identically between SDR and HDR.
         img = HDRPipeline.apply(img, params: p, expandHDR: false)
+        if abs(p.dehaze) > 0.001 {
+            img = HDRPipeline.dehaze(img, amount: p.dehaze)
+        }
+        if abs(p.texture) > 0.001 || abs(p.clarity) > 0.001 {
+            img = HDRPipeline.textureClarity(img, texture: p.texture, clarity: p.clarity)
+        }
         if !f.isLocalToneMapSupported && p.hdr && p.hdrHeadroom > 0.001 {
             // Luminance-monotonic HDR boost (+0.35 EV base at default 2.0 EV headroom)
             // before Apple's ISO Gain Map encoder generates the smooth monochrome gain map.
