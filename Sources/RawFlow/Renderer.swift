@@ -998,10 +998,10 @@ actor Renderer {
         // curves/levels, and selective colour match identically between SDR and HDR.
         img = HDRPipeline.apply(img, params: p, expandHDR: false)
         if !f.isLocalToneMapSupported && p.hdr && p.hdrHeadroom > 0.001 {
-            // Match HDR_iOS17.swift's gentle linear HDR boost (+0.35 EV at default 2.0 EV headroom)
+            // Luminance-monotonic HDR boost (+0.35 EV base at default 2.0 EV headroom)
             // before Apple's ISO Gain Map encoder generates the smooth monochrome gain map.
             let boostEV = Float(min(0.6, max(0.0, p.hdrHeadroom * 0.175)))
-            img = img.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: boostEV])
+            img = HDRPipeline.lumaHDRBoost(img, ev: boostEV)
         }
 
         // Geometry
