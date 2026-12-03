@@ -995,6 +995,9 @@ actor Renderer {
         if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = p.lensCorrection }
         guard var img = f.outputImage else { return nil }
 
+        // Unified GPU grading kernel in Display P3 so tone, saturation/vibrance,
+        // curves/levels, and selective colour match identically between SDR and HDR.
+        img = HDRPipeline.apply(img, params: p, expandHDR: false)
         if p.defringePurple > 0.001 || p.defringeGreen > 0.001 {
             img = HDRPipeline.defringe(
                 img,
@@ -1005,10 +1008,6 @@ actor Renderer {
                 greenHue: (p.defringeGreenHueLo, p.defringeGreenHueHi)
             )
         }
-
-        // Unified GPU grading kernel in Display P3 so tone, saturation/vibrance,
-        // curves/levels, and selective colour match identically between SDR and HDR.
-        img = HDRPipeline.apply(img, params: p, expandHDR: false)
         if abs(p.dehaze) > 0.001 {
             img = HDRPipeline.dehaze(img, amount: p.dehaze)
         }

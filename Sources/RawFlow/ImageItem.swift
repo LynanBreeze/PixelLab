@@ -64,7 +64,7 @@ struct Params: Equatable, Sendable, Codable {
     var colorNR = 0.0
     var moire = 0.0
     var defringePurple = 0.0
-    var defringePurpleHueLo = 240.0
+    var defringePurpleHueLo = 225.0
     var defringePurpleHueHi = 350.0
     var defringeGreen = 0.0
     var defringeGreenHueLo = 75.0

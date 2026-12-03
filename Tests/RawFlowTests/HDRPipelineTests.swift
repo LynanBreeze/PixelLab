@@ -444,6 +444,86 @@ struct HDRPipelineTests {
         ctx.render(flatOut, toBitmap: &fpx, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
                    format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
         #expect(abs(fpx[0] - 0.7) < 0.02 && abs(fpx[1] - 0.2) < 0.02 && abs(fpx[2] - 0.8) < 0.02)
+
+        // Wide backlit blue-violet twig fringe (veiling glare lifted darks + 6px wide lavender-blue fringe)
+        let sky = CIImage(color: CIColor(red: 0.85, green: 0.88, blue: 0.92, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let wideFringe = CIImage(color: CIColor(red: 0.36, green: 0.30, blue: 0.68, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 18, y: 0, width: 6, height: 24))
+        let twig = CIImage(color: CIColor(red: 0.14, green: 0.15, blue: 0.14, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 24, y: 0, width: 4, height: 24))
+        let backlitScene = twig.composited(over: wideFringe.composited(over: sky)).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let backlitCleaned = HDRPipeline.defringe(backlitScene, purple: 1.0, green: 0.0, radius: 0.4)
+        var bpx = [Float](repeating: 0, count: 4)
+        ctx.render(backlitCleaned, toBitmap: &bpx, rowBytes: 16, bounds: CGRect(x: 20, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let backlitSpread = max(bpx[0], max(bpx[1], bpx[2])) - min(bpx[0], min(bpx[1], bpx[2]))
+        #expect(backlitSpread < 0.08)
+
+        // SDR blue-lavender sky (~234°) next to purple fringe (~248°) must NOT re-tint the fringe blue-violet
+        let blueSky = CIImage(color: CIColor(red: 0.45, green: 0.47, blue: 0.78, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let sdrFringe = CIImage(color: CIColor(red: 0.26, green: 0.22, blue: 0.52, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 18, y: 0, width: 4, height: 24))
+        let sdrTwig = CIImage(color: CIColor(red: 0.08, green: 0.09, blue: 0.08, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 22, y: 0, width: 4, height: 24))
+        let sdrScene = sdrTwig.composited(over: sdrFringe.composited(over: blueSky)).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let sdrCleaned = HDRPipeline.defringe(sdrScene, purple: 1.0, green: 0.0, radius: 0.4, purpleHue: (240, 350))
+        var spx = [Float](repeating: 0, count: 4)
+        ctx.render(sdrCleaned, toBitmap: &spx, rowBytes: 16, bounds: CGRect(x: 19, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let sdrSpread = max(spx[0], max(spx[1], spx[2])) - min(spx[0], min(spx[1], spx[2]))
+        #expect(sdrSpread < 0.05)
+        // Open sky right next to the fringe must remain untouched (no halo border)
+        var skyPx = [Float](repeating: 0, count: 4)
+        ctx.render(sdrCleaned, toBitmap: &skyPx, rowBytes: 16, bounds: CGRect(x: 16, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(abs(skyPx[0] - 0.45) < 0.01 && abs(skyPx[1] - 0.47) < 0.01 && abs(skyPx[2] - 0.78) < 0.01)
+
+        // Bright white cloud next to violet-blue sky (bright-to-bright, no dark subject) must remain 100% untouched
+        let cloud = CIImage(color: CIColor(red: 0.96, green: 0.96, blue: 0.96, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 24, height: 24))
+        let violetSky = CIImage(color: CIColor(red: 0.35, green: 0.39, blue: 0.96, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 24, y: 0, width: 24, height: 24))
+        let cloudScene = cloud.composited(over: violetSky).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let cloudCleaned = HDRPipeline.defringe(cloudScene, purple: 1.0, green: 0.0, radius: 0.6, purpleHue: (200, 350))
+        var cpx = [Float](repeating: 0, count: 4)
+        ctx.render(cloudCleaned, toBitmap: &cpx, rowBytes: 16, bounds: CGRect(x: 26, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(abs(cpx[0] - 0.35) < 0.01 && abs(cpx[1] - 0.39) < 0.01 && abs(cpx[2] - 0.96) < 0.01)
+
+        // Lavender-tinted open sky (H ~ 252°) right outside a dark branch must NOT get a watermark ring
+        let lavSky = CIImage(color: CIColor(red: 0.72, green: 0.68, blue: 0.85, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let greenLeaf = CIImage(color: CIColor(red: 0.08, green: 0.22, blue: 0.06, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 24, y: 0, width: 24, height: 24))
+        let leafFringe = CIImage(color: CIColor(red: 0.32, green: 0.16, blue: 0.42, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 21, y: 0, width: 3, height: 24))
+        let leafScene = greenLeaf.composited(over: leafFringe.composited(over: lavSky)).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let leafCleaned = HDRPipeline.defringe(leafScene, purple: 1.0, green: 0.0, radius: 0.5, purpleHue: (200, 350))
+        // Open lavender sky 3px outside the fringe stays completely untouched (no outer watermark)
+        var lavPx = [Float](repeating: 0, count: 4)
+        ctx.render(leafCleaned, toBitmap: &lavPx, rowBytes: 16, bounds: CGRect(x: 18, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(abs(lavPx[0] - 0.72) < 0.015 && abs(lavPx[1] - 0.68) < 0.015 && abs(lavPx[2] - 0.85) < 0.015)
+        // Fringe pixel on the green leaf recovers greenish interior hue (G > R and G > B) instead of purple
+        var lfPx = [Float](repeating: 0, count: 4)
+        ctx.render(leafCleaned, toBitmap: &lfPx, rowBytes: 16, bounds: CGRect(x: 22, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(lfPx[1] > lfPx[0] && lfPx[1] > lfPx[2])
+
+        // Thin 2px purple-fringed twig surrounded on ALL sides by bright HDR sky (3.5) must be cleanly defringed
+        let hdrSky = CIImage(color: CIColor(red: 3.5, green: 3.5, blue: 3.5, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let thinTwig = CIImage(color: CIColor(red: 0.05, green: 0.02, blue: 0.12, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 23, y: 0, width: 2, height: 24))
+        let thinScene = thinTwig.composited(over: hdrSky).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let thinCleaned = HDRPipeline.defringe(thinScene, purple: 1.0, green: 0.0, radius: 0.5, purpleHue: (225, 350))
+        var tpx = [Float](repeating: 0, count: 4)
+        ctx.render(thinCleaned, toBitmap: &tpx, rowBytes: 16, bounds: CGRect(x: 23, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let thinSpread = max(tpx[0], max(tpx[1], tpx[2])) - min(tpx[0], min(tpx[1], tpx[2]))
+        #expect(thinSpread < 0.02)
     }
 
     @MainActor

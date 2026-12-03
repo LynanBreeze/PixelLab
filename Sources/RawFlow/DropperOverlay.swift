@@ -196,11 +196,15 @@ struct DropperOverlay: View {
             let a = params.grade.selective[slot]
             anchor = Anchor(slot: slot, start: mode == .hue ? a.hue : mode == .saturation ? a.saturation : a.luminance)
         case .defringe:
-            let r = max(0.0, c.x), g = max(0.0, c.y), b = max(0.0, c.z)
+            let posR = max(0.0, c.x), posG = max(0.0, c.y), posB = max(0.0, c.z)
+            let hdrScale = max(1.0, max(posR, max(posG, posB)))
+            let r = HDRPipeline.linearToPerceptual(posR / hdrScale)
+            let g = HDRPipeline.linearToPerceptual(posG / hdrScale)
+            let b = HDRPipeline.linearToPerceptual(posB / hdrScale)
             let mx = max(r, max(g, b)), mn = min(r, min(g, b))
             let delta = mx - mn
             let sat = mx > 1e-5 ? delta / mx : 0.0
-            guard sat >= 0.06, mx >= 1e-4 else {
+            guard sat >= 0.03, mx >= 1e-4 else {
                 model.dropperNote = L("此处不是彩色边缘，请点击紫边或绿边")
                 return
             }
