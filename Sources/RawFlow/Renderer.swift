@@ -47,7 +47,7 @@ actor Renderer {
         var p = Params()
         p.temperature = Double(f.neutralTemperature)
         p.tint = Double(f.neutralTint)
-        p.contrast = Double(f.contrastAmount)
+        p.contrast = 0
         p.boost = Double(f.boostAmount)
         p.sharpness = 0   // no sharpening unless the user asks for it
         p.detail = Double(f.detailAmount)
@@ -975,7 +975,6 @@ actor Renderer {
         f.neutralTemperature = Float(p.temperature)
         f.neutralTint = Float(p.tint)
         f.boostAmount = Float(p.boost)
-        if f.isContrastSupported { f.contrastAmount = Float(p.contrast) }
         if f.isSharpnessSupported { f.sharpnessAmount = Float(p.sharpness) }
         if f.isDetailSupported { f.detailAmount = Float(p.detail) }
         if f.isLuminanceNoiseReductionSupported { f.luminanceNoiseReductionAmount = Float(p.luminanceNR) }

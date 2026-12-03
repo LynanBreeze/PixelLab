@@ -622,7 +622,17 @@ struct HDRPipelineTests {
         #expect(negDarkMask < 0.01)
         #expect(negMidMask > negDarkMask + 0.03)
 
-        // 3. HDR highlight expansion leaves all [0, 1] SDR midtones/sky untouched while monotonically
+        // 3. HDR-safe global contrast increases shadow/highlight separation for contrast > 0 and reduces it for contrast < 0.
+        let shCI = CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let brightCI = CIImage(color: CIColor(red: 0.60, green: 0.60, blue: 0.60, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        var hiCon = Params(); hiCon.contrast = 0.6
+        var loCon = Params(); loCon.contrast = -0.6
+        #expect(sampleLin(HDRPipeline.apply(shCI, params: hiCon)) < 0.035)
+        #expect(sampleLin(HDRPipeline.apply(brightCI, params: hiCon)) > 0.75)
+        #expect(sampleLin(HDRPipeline.apply(shCI, params: loCon)) > 0.065)
+        #expect(sampleLin(HDRPipeline.apply(brightCI, params: loCon)) < 0.50)
+
+        // 4. HDR highlight expansion leaves all [0, 1] SDR midtones/sky untouched while monotonically
         //    scaling true optical highlights (> 1.0) toward hdrHeadroom without halo inversion.
         var expParams = Params()
         expParams.hdr = true

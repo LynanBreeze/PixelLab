@@ -222,7 +222,7 @@ private struct HDRUniforms {
     var dx: Int32
     var dy: Int32
     var hdrMaxP: Float
-    var pad1: Int32 = 0
+    var contrast: Float
 
     var y0: SIMD4<Float>
     var s0: SIMD4<Float>
@@ -289,6 +289,7 @@ private final class HDRGradeKernel: CIImageProcessorKernel {
             dx: dx,
             dy: dy,
             hdrMaxP: Float(Grading.hdrMaxCurve),
+            contrast: Float(p.contrast),
             y0: SIMD4(table.y0, 0),
             s0: SIMD4(table.s0, 0),
             y1: SIMD4(table.y1, 0),
@@ -332,7 +333,7 @@ private final class HDRGradeKernel: CIImageProcessorKernel {
         int dx;
         int dy;
         float hdrMaxP;
-        int pad1;
+        float contrast;
 
         float4 y0;
         float4 s0;
@@ -528,6 +529,19 @@ private final class HDRGradeKernel: CIImageProcessorKernel {
                 scaled = mix(scaled, float3(Ynew), desat);
             }
             rgb = scaled;
+        }
+
+        // 1b. HDR-safe Global Contrast around 18% grey (L ≈ 0.46) in C1-smooth curve space
+        if (fabs(u.contrast) > 0.0001f) {
+            const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+            float Y = max(0.0f, dot(max(rgb, 0.0f), lumaW));
+            if (Y > 1e-5f) {
+                float L = linToCurve1(Y);
+                float slope = exp2(u.contrast * 0.72f);
+                float Lnew = max(0.0f, 0.46f + (L - 0.46f) * slope);
+                float Ynew = curveToLin1(Lnew);
+                rgb *= (Ynew / Y);
+            }
         }
 
         // 2. Saturation & Vibrance in HDR linear Display P3
