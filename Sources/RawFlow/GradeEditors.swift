@@ -281,7 +281,7 @@ struct CurvesEditor: View {
                 let lo = i > 0 ? pts[i - 1].x + 0.01 : 0
                 let hi = i < pts.count - 1 ? pts[i + 1].x - 0.01 : maxCurveVal
                 pts[i].x = min(hi, max(lo, fromPlot(loc.x / s.width)))
-                pts[i].y = min(maxCurveVal, max(0, fromPlot(1 - loc.y / s.height)))
+                pts[i].y = min(maxCurveVal, max(0, fromPlot(1.0 - Double(loc.y / s.height))))
                 write(pts)
             }
             .onEnded { _ in dragIndex = nil }

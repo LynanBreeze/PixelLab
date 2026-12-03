@@ -603,6 +603,53 @@ struct HDRPipelineTests {
         let maskCI = HDRPipeline.applyGainMap(hdr: hdrCI, sdr: sdrCI, params: GainMapParams(), headroomEV: 2.0, showMask: true)
         let maskVal = sampleLin(maskCI)
         #expect(maskVal > 0.1 && maskVal <= 1.0)
+
+        // 3. HDR highlight expansion lifts sub-1.0 highlights (e.g. extended low-ISO RAW) into HDR
+        //    while keeping midtones/shadows untouched, and extracts colored highlights cleanly.
+        var expParams = Params()
+        expParams.hdr = true
+        expParams.hdrHeadroom = 2.0
+        let midCI = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let hiCI = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let midExpanded = HDRPipeline.apply(midCI, params: expParams, expandHDR: true)
+        let hiExpanded = HDRPipeline.apply(hiCI, params: expParams, expandHDR: true)
+        #expect(abs(sampleLin(midExpanded) - 0.25) < 0.01)
+        #expect(sampleLin(hiExpanded) > 1.4 && sampleLin(hiExpanded) <= 4.0)
+
+        // Colored highlight (high R, low G/B) still produces non-zero Gain Map mask.
+        let redHDR = CIImage(color: CIColor(red: 2.2, green: 0.2, blue: 0.1, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let redSDR = CIImage(color: CIColor(red: 0.95, green: 0.2, blue: 0.1, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let redMask = HDRPipeline.applyGainMap(hdr: redHDR, sdr: redSDR, params: GainMapParams(), headroomEV: 2.0, showMask: true)
+        #expect(sampleLin(redMask) > 0.2)
+
+        // Optional real-RAW end-to-end verification when PIXELLAB_TEST_ARW is provided.
+        if let rawPath = ProcessInfo.processInfo.environment["PIXELLAB_TEST_ARW"],
+           FileManager.default.fileExists(atPath: rawPath) {
+            let rawURL = URL(fileURLWithPath: rawPath)
+            let r = Renderer.shared
+            var p = try #require(await r.defaults(for: rawURL))
+            p.hdr = true
+            p.hdrHeadroom = 2.0
+
+            let hdrPrev = try #require(await r.preview(url: rawURL, params: p))
+            let maskPrev = try #require(await r.preview(url: rawURL, params: p, gainMapMask: true))
+            let hist = try #require(hdrPrev.histogram)
+            let mMax = maxRGB(maskPrev.image)
+            #expect(hist.peakHeadroomEV > 0.5)
+            #expect(hist.hdrPixelRatio > 0.01)
+            #expect(max(mMax.x, max(mMax.y, mMax.z)) > 0.2)
+            #expect(avgLuma(maskPrev.image) > 0.05)
+
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PixelLabARWVerify-\(UUID().uuidString.prefix(6))")
+            try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            let outURL = try #require(await r.export(
+                url: rawURL, params: p, folder: tmp,
+                options: ExportOptions(format: .jpeg, quality: 0.9, size: .medium, colorSpace: .p3, hdrMode: .gainMap, keepMetadata: true)
+            ))
+            let expCI = CIImage(contentsOf: outURL, options: [.expandToHDR: true]) ?? CIImage(contentsOf: outURL)!
+            #expect(expCI.contentHeadroom > 1.2)
+        }
     }
 
     @Test("Poisson disk Heal removes dust spots seamlessly across luminance gradients and Visualize Spots highlights dust")

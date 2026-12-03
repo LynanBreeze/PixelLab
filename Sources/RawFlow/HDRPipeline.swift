@@ -12,11 +12,23 @@ enum HDRPipeline {
 
     /// Applies HDR-safe tone, saturation/vibrance, extrapolated curves/levels,
     /// selective colour, and highlight headroom shoulder roll-off in one GPU pass.
-    static func apply(_ img: CIImage, params p: Params) -> CIImage {
-        if let res = try? HDRGradeKernel.apply(withExtent: img.extent, inputs: [img], arguments: ["params": p]) {
-            return res
+    /// When `expandHDR` is true (standard camera RAW in HDR mode), a dedicated `HDRExpandKernel`
+    /// smoothly lifts upper highlights into the target HDR headroom while keeping midtones/shadows
+    /// and the SDR base graph structurally distinct.
+    static func apply(_ img: CIImage, params p: Params, expandHDR: Bool = false) -> CIImage {
+        var cur = img
+        if let res = try? HDRGradeKernel.apply(withExtent: cur.extent, inputs: [cur], arguments: ["params": p]) {
+            cur = res
         }
-        return img
+        if expandHDR && p.hdr && p.hdrHeadroom > 0.001,
+           let expanded = try? HDRExpandKernel.apply(
+               withExtent: cur.extent,
+               inputs: [cur],
+               arguments: ["headroomEV": Float(p.hdrHeadroom)]
+           ) {
+            cur = expanded
+        }
+        return cur
     }
 
     /// Removes purple/magenta and green axial chromatic aberration along high-contrast edges
@@ -535,6 +547,117 @@ private final class HDRGradeKernel: CIImageProcessorKernel {
     """
 }
 
+private struct HDRExpandUniforms {
+    var headroomEV: Float
+    var dx: Int32
+    var dy: Int32
+    var pad0: Int32 = 0
+}
+
+private final class HDRExpandKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "hdrExpand") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        outputRect
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inp = inputs?.first,
+              let inTex = inp.metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = HDRExpandUniforms(
+            headroomEV: arguments?["headroomEV"] as? Float ?? 2.0,
+            dx: Int32((output.region.minX - inp.region.minX).rounded()),
+            dy: Int32((inp.region.maxY - output.region.maxY).rounded())
+        )
+
+        enc.setComputePipelineState(pso)
+        enc.setTexture(inTex, index: 0)
+        enc.setTexture(outTex, index: 1)
+        enc.setBytes(&u, length: MemoryLayout<HDRExpandUniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct HDRExpandUniforms {
+        float headroomEV;
+        int dx;
+        int dy;
+        int pad0;
+    };
+
+    inline float linToPerceptual1(float x) {
+        float ax = fabs(x);
+        float y = ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
+        return x < 0.0f ? -y : y;
+    }
+
+    kernel void hdrExpand(texture2d<float, access::read> inTex [[texture(0)]],
+                          texture2d<float, access::write> outTex [[texture(1)]],
+                          constant HDRExpandUniforms &u [[buffer(0)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        int sx = clamp(int(gid.x) + u.dx, 0, int(inTex.get_width()) - 1);
+        int sy = clamp(int(gid.y) + u.dy, 0, int(inTex.get_height()) - 1);
+        float4 px = inTex.read(uint2(sx, sy));
+        float3 rgb = px.rgb;
+
+        if (u.headroomEV > 0.001f) {
+            const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+            float3 pos = max(rgb, 0.0f);
+            float Y = max(0.0f, dot(pos, lumaW));
+            float M = max(pos.r, max(pos.g, pos.b));
+            float ref = max(Y, M * 0.85f);
+            float L = linToPerceptual1(ref);
+            float t = smoothstep(0.58f, 0.98f, L);
+            if (t > 0.0f) {
+                float w = pow(t, 1.5f);
+                float existingEV = max(0.0f, log2(max(ref, 1.0f)));
+                float taper = 1.0f / (1.0f + existingEV * 0.85f);
+                float maxBoostEV = 0.75f * min(u.headroomEV, 3.0f);
+                float boostEV = maxBoostEV * w * taper;
+                rgb *= exp2(boostEV);
+            }
+
+            // Re-apply smooth HDR shoulder roll-off so expanded peaks stay cleanly within headroomEV.
+            float H = exp2(clamp(u.headroomEV, 0.0f, 4.0f));
+            float peak = max(rgb.r, max(rgb.g, rgb.b));
+            float knee = 0.75f * H;
+            if (peak > knee && peak > 1e-5f) {
+                float span = max(1e-4f, H - knee);
+                float compressed = knee + span * tanh((peak - knee) / span);
+                rgb *= (compressed / peak);
+            }
+        }
+
+        outTex.write(float4(rgb, px.a), gid);
+    }
+    """
+}
+
 private struct DefringeUniforms {
     var purple: Float
     var green: Float
@@ -781,9 +904,15 @@ private final class GainMapExtractKernel: CIImageProcessorKernel {
 
         const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
         const float k = 0.015625f; // 1/64 standard ISO 21496-1 offset
-        float yHDR = max(0.0f, dot(max(hdrTex.read(uint2(hx, hy)).rgb, 0.0f), lumaW));
-        float ySDR = max(0.0f, dot(max(sdrTex.read(uint2(sx, sy)).rgb, 0.0f), lumaW));
-        float stops = max(0.0f, log2((yHDR + k) / (ySDR + k)));
+        float3 hRGB = max(hdrTex.read(uint2(hx, hy)).rgb, 0.0f);
+        float3 sRGB = max(sdrTex.read(uint2(sx, sy)).rgb, 0.0f);
+        float yHDR = max(0.0f, dot(hRGB, lumaW));
+        float ySDR = max(0.0f, dot(sRGB, lumaW));
+        float pHDR = max(hRGB.r, max(hRGB.g, hRGB.b));
+        float pSDR = max(sRGB.r, max(sRGB.g, sRGB.b));
+        float stopsY = log2((yHDR + k) / (ySDR + k));
+        float stopsP = log2((pHDR + k) / (pSDR + k));
+        float stops = max(0.0f, max(stopsY, stopsP));
         float g = clamp(stops / max(0.1f, u.headroomEV), 0.0f, 1.0f);
         outTex.write(float4(g, g, g, 1.0f), gid);
     }
