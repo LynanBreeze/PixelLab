@@ -649,6 +649,22 @@ struct HDRPipelineTests {
             ))
             let expCI = CIImage(contentsOf: outURL, options: [.expandToHDR: true]) ?? CIImage(contentsOf: outURL)!
             #expect(expCI.contentHeadroom > 1.2)
+
+            // Verify Lanczos downscale produces no dark 1px top border line.
+            let expSrc = try #require(CGImageSourceCreateWithURL(outURL as CFURL, nil))
+            let expCG = try #require(CGImageSourceCreateImageAtIndex(expSrc, 0, nil))
+            let ew = expCG.width, eh = expCG.height
+            var epx = [UInt8](repeating: 0, count: ew * eh * 4)
+            epx.withUnsafeMutableBytes { buf in
+                if let c = CGContext(data: buf.baseAddress, width: ew, height: eh, bitsPerComponent: 8,
+                                     bytesPerRow: ew * 4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    c.draw(expCG, in: CGRect(x: 0, y: 0, width: ew, height: eh))
+                }
+            }
+            let row0Avg = (0..<ew).reduce(0) { $0 + Int(epx[$1 * 4]) } / max(1, ew)
+            let row4Avg = (0..<ew).reduce(0) { $0 + Int(epx[(4 * ew + $1) * 4]) } / max(1, ew)
+            #expect(abs(row0Avg - row4Avg) < 10)
         }
     }
 

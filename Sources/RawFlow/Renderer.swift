@@ -221,15 +221,30 @@ actor Renderer {
         return Histogram(r: r, g: g, b: b, l: l)
     }
 
+    private static func lanczosDownscale(_ img: CIImage, maxLongEdge: CGFloat) -> CIImage {
+        let w = img.extent.width, h = img.extent.height
+        let long = max(w, h)
+        guard maxLongEdge < long, w > 0, h > 0 else { return img }
+        let ratio = maxLongEdge / long
+        let targetW = max(1, Int((w * ratio).rounded()))
+        let targetH = max(1, Int((h * ratio).rounded()))
+        let sy = CGFloat(targetH) / h
+        let sx = CGFloat(targetW) / w
+        let origin = img.extent.origin
+        let shifted = (origin.x != 0 || origin.y != 0)
+            ? img.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y))
+            : img
+        let l = CIFilter.lanczosScaleTransform()
+        l.inputImage = shifted.clampedToExtent()
+        l.scale = Float(sy)
+        l.aspectRatio = Float(sx / sy)
+        return l.outputImage?.cropped(to: CGRect(x: 0, y: 0, width: targetW, height: targetH)) ?? img
+    }
+
     func export(url: URL, params: Params, folder: URL, options o: ExportOptions) -> URL? {
         guard let f = CIRAWFilter(imageURL: url), var img = build(f, params) else { return nil }
-        let long = max(img.extent.width, img.extent.height)
-        if o.size != .original, CGFloat(o.size.rawValue) < long {
-            let l = CIFilter.lanczosScaleTransform()
-            l.inputImage = img
-            l.scale = Float(CGFloat(o.size.rawValue) / long)
-            l.aspectRatio = 1
-            if let r = l.outputImage { img = r.cropped(to: r.extent.integral) }
+        if o.size != .original {
+            img = Self.lanczosDownscale(img, maxLongEdge: CGFloat(o.size.rawValue))
         }
 
         let (ext, type): (String, UTType) = switch o.format {
@@ -261,13 +276,8 @@ actor Renderer {
         let wantsHDR = params.hdr && o.hdrMode != .sdr
         if wantsHDR {
             var base = sdrBaseImage(for: f, params: params, hdrImg: img)
-            let baseLong = max(base.extent.width, base.extent.height)
-            if o.size != .original, CGFloat(o.size.rawValue) < baseLong {
-                let l = CIFilter.lanczosScaleTransform()
-                l.inputImage = base
-                l.scale = Float(CGFloat(o.size.rawValue) / baseLong)
-                l.aspectRatio = 1
-                if let r = l.outputImage { base = r.cropped(to: r.extent.integral) }
+            if o.size != .original {
+                base = Self.lanczosDownscale(base, maxLongEdge: CGFloat(o.size.rawValue))
             }
             let sdrBaseForGainMap: CIImage? = base
             if !params.gainMap.isIdentity, let sdrBase = sdrBaseForGainMap {
@@ -324,13 +334,8 @@ actor Renderer {
 
         // SDR export (ProRAW uses edr=0 base matching Preview.app; standard RAW uses unified EDR + systemToneMap)
         var sdrImg = sdrBaseImage(for: f, params: params, hdrImg: img)
-        let sdrLong = max(sdrImg.extent.width, sdrImg.extent.height)
-        if o.size != .original, CGFloat(o.size.rawValue) < sdrLong {
-            let l = CIFilter.lanczosScaleTransform()
-            l.inputImage = sdrImg
-            l.scale = Float(CGFloat(o.size.rawValue) / sdrLong)
-            l.aspectRatio = 1
-            if let r = l.outputImage { sdrImg = r.cropped(to: r.extent.integral) }
+        if o.size != .original {
+            sdrImg = Self.lanczosDownscale(sdrImg, maxLongEdge: CGFloat(o.size.rawValue))
         }
         if o.format == .exr {
             do {
