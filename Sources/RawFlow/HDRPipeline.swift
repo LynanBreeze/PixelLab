@@ -13,8 +13,8 @@ enum HDRPipeline {
     /// Applies HDR-safe tone, saturation/vibrance, extrapolated curves/levels,
     /// selective colour, and highlight headroom shoulder roll-off in one GPU pass.
     /// When `expandHDR` is true (standard camera RAW in HDR mode), a dedicated `HDRExpandKernel`
-    /// smoothly lifts upper highlights into the target HDR headroom while keeping midtones/shadows
-    /// and the SDR base graph structurally distinct.
+    /// monotonically scales true optical highlights (`> 1.0`) toward the target HDR headroom
+    /// without lifting `[0, 1]` midtones/sky or inverting clipped specular cores.
     static func apply(_ img: CIImage, params p: Params, expandHDR: Bool = false) -> CIImage {
         var cur = img
         if let res = try? HDRGradeKernel.apply(withExtent: cur.extent, inputs: [cur], arguments: ["params": p]) {
@@ -55,17 +55,38 @@ enum HDRPipeline {
         return img
     }
 
-    /// Extracts the normalized HDR Gain Map from `(hdr, sdr)`, shapes it with `GainMapParams`,
-    /// and either returns the grayscale mask (`showMask == true`) or recomposites HDR from `sdr`.
+    /// Extracts the normalized HDR Gain Map from `(hdr, sdr)` (or uses a pre-extracted Apple ISO Gain Map),
+    /// shapes it with `GainMapParams`, and either returns the grayscale mask (`showMask == true`)
+    /// or recomposites HDR from `sdr`.
     static func applyGainMap(hdr: CIImage, sdr: CIImage, params gm: GainMapParams,
-                             headroomEV: Double, showMask: Bool) -> CIImage {
-        guard !gm.isIdentity || showMask else { return hdr }
+                             headroomEV: Double, showMask: Bool, forceReconstruct: Bool = false,
+                             appleGainMap: (image: CIImage, minStops: Double, maxStops: Double)? = nil) -> CIImage {
+        guard !gm.isIdentity || showMask || forceReconstruct else { return hdr }
         let effHeadroom = max(0.1, headroomEV)
-        guard var gainImg = try? GainMapExtractKernel.apply(
-            withExtent: hdr.extent,
-            inputs: [hdr, sdr],
-            arguments: ["headroomEV": Float(effHeadroom)]
-        ) else { return hdr }
+        var gainImg: CIImage
+        let minStops: Float
+        let maxStops: Float
+        if let apple = appleGainMap {
+            let sx = hdr.extent.width / max(1, apple.image.extent.width)
+            let sy = hdr.extent.height / max(1, apple.image.extent.height)
+            gainImg = apple.image
+                .clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                .transformed(by: CGAffineTransform(translationX: hdr.extent.minX - apple.image.extent.minX * sx,
+                                                   y: hdr.extent.minY - apple.image.extent.minY * sy))
+                .cropped(to: hdr.extent)
+            minStops = Float(max(0.0, apple.minStops))
+            maxStops = Float(max(apple.minStops + 0.05, apple.maxStops))
+        } else {
+            guard let extracted = try? GainMapExtractKernel.apply(
+                withExtent: hdr.extent,
+                inputs: [hdr, sdr],
+                arguments: ["headroomEV": Float(effHeadroom)]
+            ) else { return hdr }
+            gainImg = extracted
+            minStops = 0.0
+            maxStops = Float(effHeadroom)
+        }
 
         if gm.softness > 0.001 {
             let scale = max(hdr.extent.width, hdr.extent.height) / 2400.0
@@ -80,7 +101,9 @@ enum HDRPipeline {
             inputs: [sdr, gainImg],
             arguments: [
                 "params": gm,
-                "headroomEV": Float(effHeadroom),
+                "minStops": minStops,
+                "maxStops": maxStops,
+                "gainIsPerceptual": appleGainMap != nil,
                 "showMask": showMask,
             ]
         ) {
@@ -609,12 +632,6 @@ private final class HDRExpandKernel: CIImageProcessorKernel {
         int pad0;
     };
 
-    inline float linToPerceptual1(float x) {
-        float ax = fabs(x);
-        float y = ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
-        return x < 0.0f ? -y : y;
-    }
-
     kernel void hdrExpand(texture2d<float, access::read> inTex [[texture(0)]],
                           texture2d<float, access::write> outTex [[texture(1)]],
                           constant HDRExpandUniforms &u [[buffer(0)]],
@@ -626,26 +643,22 @@ private final class HDRExpandKernel: CIImageProcessorKernel {
         float3 rgb = px.rgb;
 
         if (u.headroomEV > 0.001f) {
-            const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
             float3 pos = max(rgb, 0.0f);
-            float Y = max(0.0f, dot(pos, lumaW));
             float M = max(pos.r, max(pos.g, pos.b));
-            float ref = max(Y, M * 0.85f);
-            float L = linToPerceptual1(ref);
-            float t = smoothstep(0.58f, 0.98f, L);
-            if (t > 0.0f) {
-                float w = pow(t, 1.5f);
-                float existingEV = max(0.0f, log2(max(ref, 1.0f)));
-                float taper = 1.0f / (1.0f + existingEV * 0.85f);
-                float maxBoostEV = 0.75f * min(u.headroomEV, 3.0f);
-                float boostEV = maxBoostEV * w * taper;
-                rgb *= exp2(boostEV);
+            if (M > 1.0f) {
+                // C1-smooth above-1.0 highlight scaling driven solely by peak channel M:
+                // zero value & zero slope at M=1.0 (no kink on sky/halo transition) and no Y/M
+                // switching seam across saturated sun rims into clipped white cores.
+                float e = log2(M);
+                float smoothE = (e * e) / (e + 0.35f);
+                float extraScale = max(0.0f, min(u.headroomEV, 4.0f) / 1.45f - 1.0f);
+                rgb *= exp2(smoothE * extraScale);
             }
 
             // Re-apply smooth HDR shoulder roll-off so expanded peaks stay cleanly within headroomEV.
             float H = exp2(clamp(u.headroomEV, 0.0f, 4.0f));
             float peak = max(rgb.r, max(rgb.g, rgb.b));
-            float knee = 0.75f * H;
+            float knee = 0.78f * H;
             if (peak > knee && peak > 1e-5f) {
                 float span = max(1e-4f, H - knee);
                 float compressed = knee + span * tanh((peak - knee) / span);
@@ -908,11 +921,7 @@ private final class GainMapExtractKernel: CIImageProcessorKernel {
         float3 sRGB = max(sdrTex.read(uint2(sx, sy)).rgb, 0.0f);
         float yHDR = max(0.0f, dot(hRGB, lumaW));
         float ySDR = max(0.0f, dot(sRGB, lumaW));
-        float pHDR = max(hRGB.r, max(hRGB.g, hRGB.b));
-        float pSDR = max(sRGB.r, max(sRGB.g, sRGB.b));
-        float stopsY = log2((yHDR + k) / (ySDR + k));
-        float stopsP = log2((pHDR + k) / (pSDR + k));
-        float stops = max(0.0f, max(stopsY, stopsP));
+        float stops = max(0.0f, log2((yHDR + k) / (ySDR + k)));
         float g = clamp(stops / max(0.1f, u.headroomEV), 0.0f, 1.0f);
         outTex.write(float4(g, g, g, 1.0f), gid);
     }
@@ -923,9 +932,11 @@ private struct GainMapApplyUniforms {
     var strength: Float
     var contrast: Float
     var threshold: Float
-    var headroomEV: Float
+    var minStops: Float
+    var maxStops: Float
     var showMask: UInt32
     var hasCurve: UInt32
+    var gainIsPerceptual: UInt32
     var dx0: Int32
     var dy0: Int32
     var dx1: Int32
@@ -972,9 +983,11 @@ private final class GainMapApplyKernel: CIImageProcessorKernel {
             strength: Float(gm.strength),
             contrast: Float(gm.contrast),
             threshold: Float(gm.threshold),
-            headroomEV: arguments?["headroomEV"] as? Float ?? 2.0,
+            minStops: arguments?["minStops"] as? Float ?? 0.0,
+            maxStops: arguments?["maxStops"] as? Float ?? 2.0,
             showMask: (arguments?["showMask"] as? Bool ?? false) ? 1 : 0,
             hasCurve: hasCurve ? 1 : 0,
+            gainIsPerceptual: (arguments?["gainIsPerceptual"] as? Bool ?? false) ? 1 : 0,
             dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
             dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
             dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
@@ -1007,9 +1020,11 @@ private final class GainMapApplyKernel: CIImageProcessorKernel {
         float strength;
         float contrast;
         float threshold;
-        float headroomEV;
+        float minStops;
+        float maxStops;
         uint showMask;
         uint hasCurve;
+        uint gainIsPerceptual;
         int dx0;
         int dy0;
         int dx1;
@@ -1019,6 +1034,11 @@ private final class GainMapApplyKernel: CIImageProcessorKernel {
     inline float perceptualToLin1(float y) {
         float ay = clamp(y, 0.0f, 1.0f);
         return ay <= 0.04045f ? ay / 12.92f : pow((ay + 0.055f) / 1.055f, 2.4f);
+    }
+
+    inline float linToPerceptual1(float x) {
+        float ax = clamp(x, 0.0f, 1.0f);
+        return ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
     }
 
     kernel void applyGainMap(texture2d<float, access::read> sdrTex [[texture(0)]],
@@ -1034,14 +1054,32 @@ private final class GainMapApplyKernel: CIImageProcessorKernel {
         int gy = clamp(int(gid.y) + u.dy1, 0, int(gainTex.get_height()) - 1);
 
         float4 sdrPx = sdrTex.read(uint2(sx, sy));
-        float g = clamp(gainTex.read(uint2(gx, gy)).r, 0.0f, 1.0f);
+        float gRaw = clamp(gainTex.read(uint2(gx, gy)).r, 0.0f, 1.0f);
+        // Apple ISO Gain Map CGImage is gamma-tagged so CoreImage linearizes it into workingSpace;
+        // recover its normalized [0, 1] code value before shaping.
+        float g = (u.gainIsPerceptual != 0u) ? linToPerceptual1(gRaw) : gRaw;
 
         if (u.threshold > 0.0001f) {
             g = clamp((g - u.threshold) / max(1e-4f, 1.0f - u.threshold), 0.0f, 1.0f);
         }
-        if (fabs(u.contrast) > 0.0001f) {
-            float gamma = exp2(-u.contrast * 1.5f);
-            g = pow(max(0.0f, g), gamma);
+        if (u.contrast > 0.0001f) {
+            // Positive contrast: symmetric S-curve around 0.5 darkens lows & sharpens highlight peaks.
+            float k = exp2(u.contrast * 2.0f);
+            if (g < 0.5f) {
+                g = 0.5f * pow(max(0.0f, 2.0f * g), k);
+            } else {
+                g = 1.0f - 0.5f * pow(max(0.0f, 2.0f * (1.0f - g)), k);
+            }
+        } else if (u.contrast < -0.0001f) {
+            // Negative contrast: broaden the Gain Map smoothly into the SDR layer's luminance
+            // structure (instead of lifting flat black into flat grey), revealing SDR tonal detail
+            // in clouds/midtones while keeping deep shadows anchored near 0.
+            const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+            float ySDR = max(0.0f, dot(max(sdrPx.rgb, 0.0f), lumaW));
+            float lSDR = linToPerceptual1(ySDR);
+            float sdrDetail = pow(clamp(lSDR, 0.0f, 1.0f), 1.35f);
+            float t = clamp(-u.contrast, 0.0f, 1.0f);
+            g = clamp(mix(g, sdrDetail, 0.65f * t), 0.0f, 1.0f);
         }
         if (u.hasCurve != 0u) {
             float f = clamp(g, 0.0f, 1.0f) * 127.0f;
@@ -1050,16 +1088,18 @@ private final class GainMapApplyKernel: CIImageProcessorKernel {
             g = clamp(mix(lut[i0], lut[i0 + 1], t), 0.0f, 1.0f);
         }
 
-        float effStops = clamp(g * max(0.1f, u.headroomEV) * max(0.0f, u.strength), 0.0f, 4.0f);
+        float rangeStops = max(0.05f, u.maxStops - u.minStops);
+        float rawStops = (u.minStops + g * rangeStops) * smoothstep(0.0f, 0.015f, g + (u.minStops > 0.0f && u.threshold <= 0.0001f && u.contrast <= 0.0001f ? 0.02f : 0.0f));
+        float effStops = clamp(rawStops * max(0.0f, u.strength), 0.0f, 4.0f);
 
         if (u.showMask != 0u) {
-            float v = clamp(effStops / max(0.1f, u.headroomEV), 0.0f, 1.0f);
+            float v = clamp(g * max(0.0f, u.strength), 0.0f, 1.0f);
             float linV = perceptualToLin1(v);
             outTex.write(float4(linV, linV, linV, 1.0f), gid);
             return;
         }
 
-        const float k = 0.015625f;
+        const float k = 0.00001f;
         float gainLinear = exp2(effStops);
         float3 hdrOut = max(float3(0.0f), (max(sdrPx.rgb, 0.0f) + k) * gainLinear - k);
         outTex.write(float4(hdrOut, sdrPx.a), gid);

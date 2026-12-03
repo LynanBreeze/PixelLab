@@ -604,23 +604,47 @@ struct HDRPipelineTests {
         let maskVal = sampleLin(maskCI)
         #expect(maskVal > 0.1 && maskVal <= 1.0)
 
-        // 3. HDR highlight expansion lifts sub-1.0 highlights (e.g. extended low-ISO RAW) into HDR
-        //    while keeping midtones/shadows untouched, and extracts colored highlights cleanly.
+        // Positive Gain Map contrast darkens low gain values and brightens high gain values (S-curve).
+        let lowGainHDR = CIImage(color: CIColor(red: 1.25, green: 1.25, blue: 1.25, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let baseLowMask = sampleLin(HDRPipeline.applyGainMap(hdr: lowGainHDR, sdr: sdrCI, params: GainMapParams(), headroomEV: 2.0, showMask: true))
+        var posContrast = GainMapParams(); posContrast.contrast = 0.5
+        let posLowMask = sampleLin(HDRPipeline.applyGainMap(hdr: lowGainHDR, sdr: sdrCI, params: posContrast, headroomEV: 2.0, showMask: true))
+        let posHighMask = sampleLin(HDRPipeline.applyGainMap(hdr: hdrCI, sdr: sdrCI, params: posContrast, headroomEV: 2.0, showMask: true))
+        #expect(posLowMask < baseLowMask)
+        #expect(posHighMask > maskVal)
+
+        // Negative Gain Map contrast reveals SDR luminance detail in midtones while keeping deep shadows dark.
+        let darkSDR = CIImage(color: CIColor(red: 0.01, green: 0.01, blue: 0.01, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let midSDR = CIImage(color: CIColor(red: 0.45, green: 0.45, blue: 0.45, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        var negContrast = GainMapParams(); negContrast.contrast = -0.6
+        let negDarkMask = sampleLin(HDRPipeline.applyGainMap(hdr: darkSDR, sdr: darkSDR, params: negContrast, headroomEV: 2.0, showMask: true))
+        let negMidMask = sampleLin(HDRPipeline.applyGainMap(hdr: midSDR, sdr: midSDR, params: negContrast, headroomEV: 2.0, showMask: true))
+        #expect(negDarkMask < 0.01)
+        #expect(negMidMask > negDarkMask + 0.03)
+
+        // 3. HDR highlight expansion leaves all [0, 1] SDR midtones/sky untouched while monotonically
+        //    scaling true optical highlights (> 1.0) toward hdrHeadroom without halo inversion.
         var expParams = Params()
         expParams.hdr = true
         expParams.hdrHeadroom = 2.0
         let midCI = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
-        let hiCI = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let sdrHiCI = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let hdrLoCI = CIImage(color: CIColor(red: 1.8, green: 1.8, blue: 1.8, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let hdrPeakCI = CIImage(color: CIColor(red: 2.7, green: 2.7, blue: 2.7, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
         let midExpanded = HDRPipeline.apply(midCI, params: expParams, expandHDR: true)
-        let hiExpanded = HDRPipeline.apply(hiCI, params: expParams, expandHDR: true)
+        let sdrHiExpanded = HDRPipeline.apply(sdrHiCI, params: expParams, expandHDR: true)
+        let hdrLoExpanded = HDRPipeline.apply(hdrLoCI, params: expParams, expandHDR: true)
+        let hdrPeakExpanded = HDRPipeline.apply(hdrPeakCI, params: expParams, expandHDR: true)
         #expect(abs(sampleLin(midExpanded) - 0.25) < 0.01)
-        #expect(sampleLin(hiExpanded) > 1.4 && sampleLin(hiExpanded) <= 4.0)
+        #expect(abs(sampleLin(sdrHiExpanded) - 0.75) < 0.01)
+        #expect(sampleLin(hdrLoExpanded) > 1.9 && sampleLin(hdrLoExpanded) < sampleLin(hdrPeakExpanded))
+        #expect(sampleLin(hdrPeakExpanded) > 3.2 && sampleLin(hdrPeakExpanded) <= 4.0)
 
-        // Colored highlight (high R, low G/B) still produces non-zero Gain Map mask.
+        // Colored highlight (high R, low G/B) still produces non-zero luminance Gain Map mask.
         let redHDR = CIImage(color: CIColor(red: 2.2, green: 0.2, blue: 0.1, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
         let redSDR = CIImage(color: CIColor(red: 0.95, green: 0.2, blue: 0.1, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
         let redMask = HDRPipeline.applyGainMap(hdr: redHDR, sdr: redSDR, params: GainMapParams(), headroomEV: 2.0, showMask: true)
-        #expect(sampleLin(redMask) > 0.2)
+        #expect(sampleLin(redMask) > 0.1)
 
         // Optional real-RAW end-to-end verification when PIXELLAB_TEST_ARW is provided.
         if let rawPath = ProcessInfo.processInfo.environment["PIXELLAB_TEST_ARW"],
@@ -635,10 +659,11 @@ struct HDRPipelineTests {
             let maskPrev = try #require(await r.preview(url: rawURL, params: p, gainMapMask: true))
             let hist = try #require(hdrPrev.histogram)
             let mMax = maxRGB(maskPrev.image)
-            #expect(hist.peakHeadroomEV > 0.5)
+            let maskAvg = avgLuma(maskPrev.image)
+            #expect(hist.peakHeadroomEV > 1.2)
             #expect(hist.hdrPixelRatio > 0.01)
-            #expect(max(mMax.x, max(mMax.y, mMax.z)) > 0.2)
-            #expect(avgLuma(maskPrev.image) > 0.05)
+            #expect(max(mMax.x, max(mMax.y, mMax.z)) > 0.7)
+            #expect(maskAvg > 0.05 && maskAvg < 0.35)
 
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("PixelLabARWVerify-\(UUID().uuidString.prefix(6))")
             try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
