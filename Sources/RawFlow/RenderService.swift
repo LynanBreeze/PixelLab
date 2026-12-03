@@ -65,6 +65,12 @@ final class RenderService {
         let edited = item.params != Params()
         if !edited { item.params = saved ?? d }
         item.settingsLoaded = true
+        if item.history.isEmpty {
+            item.ensureHistoryBaseline(isSaved: saved != nil)
+        } else if !edited && item.history.count == 1 && item.history[0].isBaseline {
+            item.history[0].params = saved ?? d
+            item.history[0].title = saved != nil ? L("打开时的状态") : L("初始状态")
+        }
         if edited { SettingsStore.schedule(item) }
     }
 

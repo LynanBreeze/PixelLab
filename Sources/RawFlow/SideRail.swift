@@ -33,6 +33,13 @@ struct SideRail: View {
                         .disabled(!model.canUndo)
                     button("arrow.uturn.forward", help: L("重做 ⇧⌘Z"), on: false) { model.redo() }
                         .disabled(!model.canRedo)
+                    button("clock.arrow.circlepath", help: L("历史记录 ⇧⌘H"), on: model.showHistory) {
+                        model.showHistory.toggle()
+                    }
+                    .disabled(model.primarySelection == nil)
+                    .popover(isPresented: $model.showHistory, arrowEdge: .leading) {
+                        HistoryPopoverView().environment(model)
+                    }
                     Divider().frame(width: 24).padding(.vertical, 1)
                     button("arrow.counterclockwise", help: L("重置调整"), on: false) {
                         showResetConfirm = true

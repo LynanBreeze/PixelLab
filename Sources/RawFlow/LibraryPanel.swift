@@ -191,10 +191,10 @@ private struct SettingsMenu: View {
         if !others.isEmpty {
             Divider()
             Button(L("将「%@」的设置同步到其他 %d 张", item.name, others.count)) {
-                model.paste(item.params, to: others, transform: false)
+                model.paste(item.params, to: others, transform: false, title: L("同步设置"))
             }
             Button(L("同步（含裁切、旋转与透视）")) {
-                model.paste(item.params, to: others, transform: true)
+                model.paste(item.params, to: others, transform: true, title: L("同步全部设置"))
             }
         }
         Divider()
@@ -228,7 +228,7 @@ private struct SettingsMenu: View {
         Divider()
         Button(L("恢复为原始设置")) {
             for t in targets {
-                if let d = t.defaults { model.paste(d, to: [t], transform: true) }
+                if let d = t.defaults { model.paste(d, to: [t], transform: true, title: L("恢复为原始设置")) }
             }
         }
     }

@@ -173,7 +173,7 @@ enum AgentRunner {
     /// Applies `actions`, returning any warning notes and the ordered list of target photos acted on.
     static func applyWithTargets(_ actions: [[String: Any]], model: AppModel) async -> (notes: [String], targets: [ChatTarget]) {
         guard !actions.isEmpty else { return ([], []) }
-        model.checkpoint()
+        let before = model.snapshot(model.images)
         var notes: [String] = []
         var touched = Set<UUID>()
         var affectedOrder: [UUID] = []
@@ -339,6 +339,9 @@ enum AgentRunner {
             }
         }
         let changed = model.images.filter { touched.contains($0.id) }
+        if !changed.isEmpty {
+            model.recordExternalEdit(items: changed, before: before, title: L("AI 调整"), icon: "sparkles")
+        }
         changed.forEach { $0.suggestion = nil }
         RenderService.shared.render(changed)
         let byID = Dictionary(uniqueKeysWithValues: model.images.map { ($0.id, $0) })

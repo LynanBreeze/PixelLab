@@ -22,6 +22,10 @@ struct AppCommands: Commands {
             Button(L("重做")) { model.redo() }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!model.canRedo)
+            Divider()
+            Toggle(L("历史记录"), isOn: Binding(get: { model.showHistory }, set: { model.showHistory = $0 }))
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(model.primarySelection == nil)
         }
 
         CommandGroup(replacing: .pasteboard) {

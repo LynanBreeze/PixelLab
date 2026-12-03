@@ -127,6 +127,24 @@ final class ImageItem: Identifiable {
     var info: PhotoInfo?
     /// One-line grading direction the AI suggested from the preview.
     var suggestion: String?
+    /// Per-photo linear edit history (index 0 is the baseline when opened).
+    var history: [HistoryEntry] = []
+    /// Index of the currently active state in `history`.
+    var historyIndex: Int = -1
+
+    var canUndo: Bool { historyIndex > 0 }
+    var canRedo: Bool { historyIndex >= 0 && historyIndex < history.count - 1 }
+
+    /// Ensures the photo has a baseline entry at index 0.
+    func ensureHistoryBaseline(isSaved: Bool? = nil) {
+        let hasSaved = isSaved ?? (openedParams != nil && defaults != nil && openedParams != defaults)
+        let baseParams = openedParams ?? defaults ?? params
+        let title = hasSaved ? L("打开时的状态") : L("初始状态")
+        if history.isEmpty {
+            history = [HistoryEntry(title: title, detail: nil, icon: "photo", timestamp: Date(), params: baseParams, isBaseline: true)]
+            historyIndex = 0
+        }
+    }
 
     init(url: URL) { self.url = url }
 }

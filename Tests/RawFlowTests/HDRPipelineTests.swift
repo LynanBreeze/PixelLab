@@ -856,4 +856,66 @@ struct HDRPipelineTests {
         let decoded = try JSONDecoder().decode(Params.self, from: encoded)
         #expect(decoded.masks == p.masks)
     }
+
+    @MainActor
+    @Test("Per-photo history records edits, coalesces drags, jumps to arbitrary nodes, and isolates photos")
+    func perPhotoHistoryFlow() {
+        let model = AppModel()
+        let a = ImageItem(url: URL(fileURLWithPath: "/tmp/history_a.dng"))
+        let b = ImageItem(url: URL(fileURLWithPath: "/tmp/history_b.dng"))
+        model.images = [a, b]
+        model.selection = [a.id]
+
+        // 1. Slider coalescing on exposure produces 1 step (+ baseline) with updated value
+        model.set(\.exposure, 0.25)
+        model.set(\.exposure, 0.75)
+        #expect(a.history.count == 2)
+        #expect(a.historyIndex == 1)
+        #expect(abs(a.history[1].params.exposure - 0.75) < 1e-6)
+        #expect(a.history[1].detail == "+0.75 EV")
+        #expect(b.history.isEmpty)
+
+        // 2. Different control creates a new step
+        model.set(\.contrast, 0.3)
+        model.set(\.saturation, -0.2)
+        #expect(a.history.count == 4)
+        #expect(a.historyIndex == 3)
+
+        // 3. Jump directly back to step 1 (exposure) while keeping future steps visible
+        model.jumpToHistory(1, for: a)
+        #expect(a.historyIndex == 1)
+        #expect(a.history.count == 4)
+        #expect(abs(a.params.exposure - 0.75) < 1e-6)
+        #expect(abs(a.params.contrast) < 1e-6)
+        #expect(model.canUndo)
+        #expect(model.canRedo)
+
+        // 4. Undo / redo move the per-photo pointer
+        model.undo()
+        #expect(a.historyIndex == 0)
+        #expect(abs(a.params.exposure) < 1e-6)
+        #expect(!model.canUndo)
+        model.redo()
+        #expect(a.historyIndex == 1)
+        #expect(abs(a.params.exposure - 0.75) < 1e-6)
+
+        // 5. Editing from an earlier node truncates the future branch
+        model.set(\.temperature, 6400)
+        #expect(a.history.count == 3)
+        #expect(a.historyIndex == 2)
+        #expect(a.history[2].detail == "6400 K")
+
+        // 6. Switching to photo B isolates history and undo/redo state
+        model.selection = [b.id]
+        #expect(!model.canUndo)
+        model.set(\.vibrance, 0.4)
+        #expect(b.history.count == 2)
+        #expect(a.history.count == 3)
+
+        // 7. Clearing history keeps current params as baseline
+        model.clearHistory(for: a)
+        #expect(a.history.count == 1)
+        #expect(a.historyIndex == 0)
+        #expect(abs(a.history[0].params.temperature - 6400) < 1e-6)
+    }
 }

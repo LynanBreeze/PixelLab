@@ -111,7 +111,7 @@ final class AppModel {
 
     func revertSelected() {
         for t in selectedItems {
-            if let d = t.defaults { paste(d, to: [t], transform: true) }
+            if let d = t.defaults { paste(d, to: [t], transform: true, title: L("恢复为原始设置")) }
         }
     }
 
@@ -139,13 +139,15 @@ final class AppModel {
             return item.params != defaults
         }
         guard !items.isEmpty else { return }
-        record(nil, items: items)
+        let before = snapshot(items)
         selectedHealSpotID = nil
         for item in items {
             if let defaults = item.defaults {
                 item.params = defaults
             }
         }
+        commitHistory(items: items, before: before, coalesce: nil,
+                      title: L("恢复为初始值"), icon: "arrow.counterclockwise")
         RenderService.shared.render(items)
     }
 
@@ -155,13 +157,15 @@ final class AppModel {
             return item.params != opened
         }
         guard !items.isEmpty else { return }
-        record(nil, items: items)
+        let before = snapshot(items)
         selectedHealSpotID = nil
         for item in items {
             if let opened = item.openedParams ?? item.defaults {
                 item.params = opened
             }
         }
+        commitHistory(items: items, before: before, coalesce: nil,
+                      title: L("恢复到上次修改"), icon: "arrow.counterclockwise")
         RenderService.shared.render(items)
     }
 
@@ -192,6 +196,8 @@ final class AppModel {
     var showAPISettings = false {
         didSet { if !showAPISettings { refreshAPI() } }
     }
+    /// Opens the per-photo history popover on the side rail.
+    var showHistory = false
     func refreshAPI() { apiBound = Agent.loadSettings() != nil }
     /// Set by the agent; SideRail opens the export window and clears it.
     var exportRequested = false
@@ -408,15 +414,18 @@ final class AppModel {
     /// Resets several parameters at once (one undo step). `apply` copies the
     /// wanted fields from each image's as-shot defaults into its params.
     func resetGroup(_ apply: (inout Params, Params) -> Void) {
-        record(nil)
-        for i in selectedItems {
+        let items = selectedItems
+        guard !items.isEmpty else { return }
+        let before = snapshot(items)
+        for i in items {
             let oldGain = i.params.gainMap
             apply(&i.params, i.defaults ?? Params())
             if !oldGain.isIdentity && i.params.gainMap == oldGain {
                 i.params.gainMap = GainMapParams()
             }
         }
-        RenderService.shared.render(selectedItems)
+        commitHistory(items: items, before: before, coalesce: nil)
+        RenderService.shared.render(items)
     }
 
     func resetGroup(_ keys: [WritableKeyPath<Params, Double>]) {
@@ -425,36 +434,45 @@ final class AppModel {
 
     /// `coalesce`: successive changes to the same control within a short pause
     /// merge into a single undo step, so one slider drag undoes in one go.
-    func mutate(coalesce: AnyHashable? = nil, _ f: (inout Params) -> Void) {
-        record(coalesce)
-        for i in selectedItems {
+    func mutate(coalesce: AnyHashable? = nil, title: String? = nil, icon: String? = nil, _ f: (inout Params) -> Void) {
+        let items = selectedItems
+        guard !items.isEmpty else { return }
+        let before = snapshot(items)
+        for i in items {
             let oldGain = i.params.gainMap
             f(&i.params)
             if !oldGain.isIdentity && i.params.gainMap == oldGain {
                 i.params.gainMap = GainMapParams()
             }
         }
-        RenderService.shared.render(selectedItems)
+        commitHistory(items: items, before: before, coalesce: coalesce, title: title, icon: icon)
+        RenderService.shared.render(items)
     }
 
     /// Like `mutate`, but the closure also sees which image it is changing.
-    func mutateEach(coalesce: AnyHashable? = nil, _ f: (ImageItem, inout Params) -> Void) {
-        record(coalesce)
-        for i in selectedItems {
+    func mutateEach(coalesce: AnyHashable? = nil, title: String? = nil, icon: String? = nil, _ f: (ImageItem, inout Params) -> Void) {
+        let items = selectedItems
+        guard !items.isEmpty else { return }
+        let before = snapshot(items)
+        for i in items {
             let oldGain = i.params.gainMap
             f(i, &i.params)
             if !oldGain.isIdentity && i.params.gainMap == oldGain {
                 i.params.gainMap = GainMapParams()
             }
         }
-        RenderService.shared.render(selectedItems)
+        commitHistory(items: items, before: before, coalesce: coalesce, title: title, icon: icon)
+        RenderService.shared.render(items)
     }
 
     /// Adjusts only the Gain Map layer without triggering the main-layer auto-reset.
-    func mutateGainMap(coalesce: AnyHashable? = nil, _ f: (inout GainMapParams) -> Void) {
-        record(coalesce)
-        for i in selectedItems { f(&i.params.gainMap) }
-        RenderService.shared.render(selectedItems)
+    func mutateGainMap(coalesce: AnyHashable? = nil, title: String? = nil, icon: String? = nil, _ f: (inout GainMapParams) -> Void) {
+        let items = selectedItems
+        guard !items.isEmpty else { return }
+        let before = snapshot(items)
+        for i in items { f(&i.params.gainMap) }
+        commitHistory(items: items, before: before, coalesce: coalesce, title: title, icon: icon)
+        RenderService.shared.render(items)
     }
 
     func resetGainMap() {
@@ -674,10 +692,10 @@ final class AppModel {
 
     /// Writes `src` into each image. Crop, rotation and perspective belong to
     /// one frame, so they are kept unless `transform` is set.
-    func paste(_ src: Params, to items: [ImageItem], transform: Bool) {
+    func paste(_ src: Params, to items: [ImageItem], transform: Bool, title: String? = nil) {
         let items = items
         guard !items.isEmpty else { return }
-        record(nil, items: items)
+        let before = snapshot(items)
         for i in items {
             var p = src
             if !transform {
@@ -690,6 +708,9 @@ final class AppModel {
             }
             i.params = p
         }
+        commitHistory(items: items, before: before, coalesce: nil,
+                      title: title ?? (transform ? L("粘贴全部设置") : L("粘贴设置")),
+                      icon: "doc.on.clipboard")
         RenderService.shared.render(items)
     }
 
@@ -723,49 +744,157 @@ final class AppModel {
         return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
     }
 
-    // MARK: undo / redo
+    // MARK: history / undo / redo
 
-    private typealias Snapshot = [UUID: Params]
-    private var undoStack: [Snapshot] = []
-    private var redoStack: [Snapshot] = []
-    private var lastKey: AnyHashable?
-    private var lastTime = Date.distantPast
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    typealias Snapshot = [UUID: Params]
+    private var lastCoalesceKey: AnyHashable?
+    private var lastCoalesceTime = Date.distantPast
+    private var lastCoalesceItems: Set<UUID> = []
+    private var lastCoalesceExplicitTitle: String?
+    private var lastCoalesceExplicitIcon: String?
 
-    /// One undo step covering every photo, for multi-step agent replies.
-    func checkpoint() { record(nil, items: images) }
+    var canUndo: Bool { selectedItems.contains { $0.canUndo } }
+    var canRedo: Bool { selectedItems.contains { $0.canRedo } }
 
-    private func snapshot(_ items: [ImageItem]) -> Snapshot {
+    func snapshot(_ items: [ImageItem]) -> Snapshot {
         Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.params) })
     }
 
-    private func record(_ key: AnyHashable?, items: [ImageItem]? = nil) {
-        let now = Date()
-        defer { lastKey = key; lastTime = now }
-        if let key, key == lastKey, now.timeIntervalSince(lastTime) < 0.8 { return }
-        undoStack.append(snapshot(items ?? selectedItems))
-        if undoStack.count > 200 { undoStack.removeFirst() }
-        redoStack.removeAll()
+    /// Commits a batch of external mutations (e.g. from AI Agent) into each changed photo's history.
+    func recordExternalEdit(items: [ImageItem], before: Snapshot, title: String, icon: String) {
+        commitHistory(items: items, before: before, coalesce: nil, title: title, icon: icon)
     }
 
-    private func restore(_ s: Snapshot) -> Snapshot {
-        let items = images.filter { s[$0.id] != nil }
-        let current = snapshot(items)
-        for i in items { i.params = s[i.id]! }
-        RenderService.shared.render(items)
-        lastKey = nil
-        return current
+    private func commitHistory(
+        items: [ImageItem],
+        before: Snapshot,
+        coalesce: AnyHashable?,
+        title: String? = nil,
+        icon: String? = nil
+    ) {
+        let now = Date()
+        let itemIDs = Set(items.map(\.id))
+        let shouldCoalesce = coalesce != nil
+            && coalesce == lastCoalesceKey
+            && itemIDs == lastCoalesceItems
+            && now.timeIntervalSince(lastCoalesceTime) < 0.8
+
+        var recordedAny = false
+        for item in items {
+            guard let oldParams = before[item.id] else { continue }
+            if !shouldCoalesce && item.params == oldParams { continue }
+            recordedAny = true
+
+            if item.history.isEmpty {
+                let hasSaved = item.openedParams != nil && item.defaults != nil && item.openedParams != item.defaults
+                item.history = [HistoryEntry(
+                    title: hasSaved ? L("打开时的状态") : L("初始状态"),
+                    detail: nil,
+                    icon: "photo",
+                    timestamp: now,
+                    params: oldParams,
+                    isBaseline: true
+                )]
+                item.historyIndex = 0
+            }
+
+            if shouldCoalesce && item.historyIndex > 0 && item.historyIndex < item.history.count {
+                let prevParams = item.history[item.historyIndex - 1].params
+                let desc = HistoryDescriber.describe(from: prevParams, to: item.params)
+                item.history[item.historyIndex].title = title ?? lastCoalesceExplicitTitle ?? desc.title
+                item.history[item.historyIndex].detail = desc.detail
+                item.history[item.historyIndex].icon = icon ?? lastCoalesceExplicitIcon ?? desc.icon
+                item.history[item.historyIndex].timestamp = now
+                item.history[item.historyIndex].params = item.params
+            } else {
+                if item.historyIndex < item.history.count - 1 {
+                    item.history.removeSubrange((item.historyIndex + 1)..<item.history.count)
+                }
+                let desc = HistoryDescriber.describe(from: oldParams, to: item.params)
+                let entry = HistoryEntry(
+                    title: title ?? desc.title,
+                    detail: desc.detail,
+                    icon: icon ?? desc.icon,
+                    timestamp: now,
+                    params: item.params
+                )
+                item.history.append(entry)
+                item.historyIndex = item.history.count - 1
+                // Keep index 0 baseline + latest 200 steps.
+                if item.history.count > 201 {
+                    item.history.remove(at: 1)
+                    item.historyIndex = max(0, item.historyIndex - 1)
+                }
+            }
+        }
+
+        if recordedAny {
+            lastCoalesceKey = coalesce
+            lastCoalesceTime = now
+            lastCoalesceItems = itemIDs
+            lastCoalesceExplicitTitle = title
+            lastCoalesceExplicitIcon = icon
+        }
+    }
+
+    private func syncOverlaySelectionAfterRestore() {
+        if let healID = selectedHealSpotID,
+           primarySelection?.params.healSpots.contains(where: { $0.id == healID }) != true {
+            selectedHealSpotID = nil
+        }
+        if let maskID = selectedMaskID,
+           primarySelection?.params.masks.contains(where: { $0.id == maskID }) != true {
+            selectedMaskID = primarySelection?.params.masks.last?.id
+            syncMaskOverlay(rerender: false)
+        }
     }
 
     func undo() {
-        guard let s = undoStack.popLast() else { return }
-        redoStack.append(restore(s))
+        var changed: [ImageItem] = []
+        for item in selectedItems where item.canUndo {
+            item.historyIndex -= 1
+            item.params = item.history[item.historyIndex].params
+            changed.append(item)
+        }
+        guard !changed.isEmpty else { return }
+        lastCoalesceKey = nil
+        syncOverlaySelectionAfterRestore()
+        RenderService.shared.render(changed)
     }
 
     func redo() {
-        guard let s = redoStack.popLast() else { return }
-        undoStack.append(restore(s))
+        var changed: [ImageItem] = []
+        for item in selectedItems where item.canRedo {
+            item.historyIndex += 1
+            item.params = item.history[item.historyIndex].params
+            changed.append(item)
+        }
+        guard !changed.isEmpty else { return }
+        lastCoalesceKey = nil
+        syncOverlaySelectionAfterRestore()
+        RenderService.shared.render(changed)
+    }
+
+    func jumpToHistory(_ index: Int, for item: ImageItem) {
+        guard item.history.indices.contains(index), index != item.historyIndex else { return }
+        item.historyIndex = index
+        item.params = item.history[index].params
+        lastCoalesceKey = nil
+        syncOverlaySelectionAfterRestore()
+        RenderService.shared.render([item])
+    }
+
+    func clearHistory(for item: ImageItem) {
+        item.history = [HistoryEntry(
+            title: L("当前状态"),
+            detail: nil,
+            icon: "photo",
+            timestamp: Date(),
+            params: item.params,
+            isBaseline: true
+        )]
+        item.historyIndex = 0
+        lastCoalesceKey = nil
     }
 
     /// Renders full-size files for the given images into `folder`.
