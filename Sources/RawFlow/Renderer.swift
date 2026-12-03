@@ -75,11 +75,16 @@ actor Renderer {
     /// Produces the SDR base `CIImage` for SDR soft-proofing, Gain Map extraction, and SDR export.
     /// Always decodes/grades with `hdr = false` (skipping ProRAW EDR and standard-RAW HDR highlight expansion)
     /// so SDR soft-proof, Gain Map SDR base, and HDR-off preview are bit-for-bit identical.
-    private func sdrBaseImage(for f: CIRAWFilter, params: Params, hdrImg: CIImage, skip: RenderSkip = []) -> CIImage {
+    private func maskCacheKey(url: URL, params p: Params) -> String {
+        "\(url.path)|\(p.quarterTurns)|\(p.flipH)|\(p.crop.origin.x),\(p.crop.origin.y),\(p.crop.size.width),\(p.crop.size.height)"
+    }
+
+    private func sdrBaseImage(for f: CIRAWFilter, params: Params, hdrImg: CIImage,
+                              cacheKeyPrefix: String = "", skip: RenderSkip = []) -> CIImage {
         if params.hdr {
             var sdrParams = params
             sdrParams.hdr = false
-            if let sdrRaw = build(f, sdrParams, skip: skip) {
+            if let sdrRaw = build(f, sdrParams, cacheKeyPrefix: cacheKeyPrefix, skip: skip) {
                 return HDRPipeline.toneMapToSDR(sdrRaw, ctx: ctx)
             }
         }
@@ -87,12 +92,15 @@ actor Renderer {
     }
 
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
-                 sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false) -> Rendered? {
+                 sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
+                 maskOverlayID: UUID? = nil) -> Rendered? {
         guard let f = previewFilter(url) else { return nil }
+        let maskKey = maskCacheKey(url: url, params: params)
+        let overlayMask = maskOverlayID.flatMap { id in params.masks.first { $0.id == id } }
         if visualizeSpots {
             var vizParams = params
             vizParams.hdr = false
-            guard let img = build(f, vizParams, skip: skip) else { return nil }
+            guard let img = build(f, vizParams, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
             let viz = HDRPipeline.visualizeSpots(img)
             guard let cg = ctx.createCGImage(viz, from: viz.extent, format: .RGBA8,
                                              colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
@@ -102,16 +110,17 @@ actor Renderer {
         if params.hdr && sdrProof && !gainMapMask {
             var sdrParams = params
             sdrParams.hdr = false
-            guard let sdrImg = build(f, sdrParams, skip: skip) else { return nil }
-            let output = HDRPipeline.toneMapToSDR(sdrImg, ctx: ctx)
+            guard let sdrImg = build(f, sdrParams, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
+            var output = HDRPipeline.toneMapToSDR(sdrImg, ctx: ctx)
+            if let ov = overlayMask { output = MaskPipeline.applyOverlay(output, mask: ov, cacheKeyPrefix: maskKey) }
             guard let cg = ctx.createCGImage(output, from: output.extent, format: .RGBA8,
                                              colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
-        guard let img = build(f, params, skip: skip) else { return nil }
+        guard let img = build(f, params, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
         if params.hdr && gainMapMask {
-            let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, skip: skip)
+            let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
             if !f.isLocalToneMapSupported,
                let p3 = CGColorSpace(name: CGColorSpace.displayP3),
                let heifData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92),
@@ -139,7 +148,7 @@ actor Renderer {
         if params.hdr && !sdrProof {
             var finalImg = img
             if !f.isLocalToneMapSupported {
-                let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, skip: skip)
+                let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
                    let heifData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92) {
                     if params.gainMap.isIdentity,
@@ -157,16 +166,18 @@ actor Renderer {
                                                         headroomEV: params.hdrHeadroom, showMask: false)
                 }
             } else if !params.gainMap.isIdentity {
-                let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, skip: skip)
+                let sdr = sdrBaseImage(for: f, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
                                                     headroomEV: params.hdrHeadroom, showMask: false)
             }
+            if let ov = overlayMask { finalImg = MaskPipeline.applyOverlay(finalImg, mask: ov, cacheKeyPrefix: maskKey) }
             guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
                                              colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
-        let output = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+        var output = HDRPipeline.toneMapToSDR(img, ctx: ctx)
+        if let ov = overlayMask { output = MaskPipeline.applyOverlay(output, mask: ov, cacheKeyPrefix: maskKey) }
         guard let cg = ctx.createCGImage(output, from: output.extent, format: .RGBA8,
                                          colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
         else { return nil }
@@ -277,7 +288,8 @@ actor Renderer {
     }
 
     func export(url: URL, params: Params, folder: URL, options o: ExportOptions) -> URL? {
-        guard let f = CIRAWFilter(imageURL: url), var img = build(f, params) else { return nil }
+        let maskKey = maskCacheKey(url: url, params: params)
+        guard let f = CIRAWFilter(imageURL: url), var img = build(f, params, cacheKeyPrefix: maskKey) else { return nil }
         if o.size != .original {
             img = Self.lanczosDownscale(img, maxLongEdge: CGFloat(o.size.rawValue))
         }
@@ -310,7 +322,7 @@ actor Renderer {
 
         let wantsHDR = params.hdr && o.hdrMode != .sdr
         if wantsHDR {
-            var base = sdrBaseImage(for: f, params: params, hdrImg: img)
+            var base = sdrBaseImage(for: f, params: params, hdrImg: img, cacheKeyPrefix: maskKey)
             if o.size != .original {
                 base = Self.lanczosDownscale(base, maxLongEdge: CGFloat(o.size.rawValue))
             }
@@ -391,7 +403,7 @@ actor Renderer {
         }
 
         // SDR export (ProRAW uses edr=0 base matching Preview.app; standard RAW uses unified EDR + systemToneMap)
-        var sdrImg = sdrBaseImage(for: f, params: params, hdrImg: img)
+        var sdrImg = sdrBaseImage(for: f, params: params, hdrImg: img, cacheKeyPrefix: maskKey)
         if o.size != .original {
             sdrImg = Self.lanczosDownscale(sdrImg, maxLongEdge: CGFloat(o.size.rawValue))
         }
@@ -953,7 +965,7 @@ actor Renderer {
         return min(15, max(-15, a * 180 / .pi))
     }
 
-    func build(_ f: CIRAWFilter, _ p: Params, skip: RenderSkip = []) -> CIImage? {
+    func build(_ f: CIRAWFilter, _ p: Params, cacheKeyPrefix: String = "", skip: RenderSkip = []) -> CIImage? {
         f.exposure = Float(p.exposure)
         if f.isLocalToneMapSupported {
             // Apple ProRAW DNGs carry an embedded Local Tone Map tuned for `extendedDynamicRangeAmount == 0`
@@ -1031,6 +1043,7 @@ actor Renderer {
         }
         img = img.cropped(to: img.extent.integral)
         if !p.healSpots.isEmpty { img = HDRPipeline.applyHealSpots(img, spots: p.healSpots) }
+        if !p.masks.isEmpty { img = MaskPipeline.apply(img, masks: p.masks, cacheKeyPrefix: cacheKeyPrefix) }
 
         if p.vignette != 0 {
             let e = img.extent

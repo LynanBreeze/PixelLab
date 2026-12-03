@@ -17,6 +17,8 @@ final class RenderService {
     var showGainMapMask = false
     /// When true, previews render a high-contrast dust/spot visualization view.
     var visualizeSpots = false
+    /// When non-nil, previews composite a red rubylith overlay for the given mask layer.
+    var maskOverlayID: UUID? = nil
 
     func loadThumbnail(_ item: ImageItem) {
         guard item.thumbnail == nil, !thumbs.contains(item.id) else { return }
@@ -82,10 +84,10 @@ final class RenderService {
             var ok = true
             repeat {
                 pending.remove(id)
-                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip, sdrProof: sdrProof, gainMapMask: showGainMapMask, visualizeSpots: visualizeSpots) {
+                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip, sdrProof: sdrProof, gainMapMask: showGainMapMask, visualizeSpots: visualizeSpots, maskOverlayID: maskOverlayID) {
                     item.preview = r.image
                     item.histogram = r.histogram
-                    if skip.isEmpty && !sdrProof && !showGainMapMask && !visualizeSpots, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
+                    if skip.isEmpty && !sdrProof && !showGainMapMask && !visualizeSpots && maskOverlayID == nil, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
                 } else {
                     ok = false
                 }

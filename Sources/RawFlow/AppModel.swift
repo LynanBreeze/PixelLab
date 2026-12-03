@@ -26,6 +26,8 @@ final class AppModel {
         didSet {
             guard selection != oldValue else { return }
             selectedHealSpotID = nil
+            selectedMaskID = nil
+            syncMaskOverlay(rerender: false)
             if tab == .heal {
                 switchTab(.exposure)
             }
@@ -55,6 +57,18 @@ final class AppModel {
     var showHealPins = true
     var visualizeSpots = false
     var selectedHealSpotID: UUID?
+    /// Lightroom-style local masking state.
+    var maskEditing: Bool { tab == .mask && !panelCollapsed && selection.count == 1 }
+    var selectedMaskID: UUID?
+    var showMaskOverlay = true
+    var maskBrushRadius: Double = 0.045
+    var maskBrushFeather: Double = 0.55
+    var maskBrushFlow: Double = 0.85
+    var maskBrushErase = false
+    var selectedMask: MaskLayer? {
+        guard let id = selectedMaskID else { return nil }
+        return primarySelection?.params.masks.first { $0.id == id }
+    }
     var renderSkip: RenderSkip {
         perspectiveEditing ? [.crop, .straighten] : cropEditing ? [.crop] : []
     }
@@ -370,8 +384,14 @@ final class AppModel {
         transformTool = .crop
         if t != .gainMap && showGainMapMask { setShowGainMapMask(false) }
         if t != .heal && visualizeSpots { setVisualizeSpots(false) }
+        if t == .mask {
+            if selectedMaskID == nil {
+                selectedMaskID = primarySelection?.params.masks.last?.id
+            }
+        }
         Task { @MainActor in
             withAnimation(.smooth(duration: 0.35)) { self.tab = t }
+            self.syncMaskOverlay(rerender: true)
         }
     }
 
@@ -504,6 +524,68 @@ final class AppModel {
         guard let id = selectedHealSpotID else { return }
         mutate { $0.healSpots.removeAll { $0.id == id } }
         selectedHealSpotID = primarySelection?.params.healSpots.last?.id
+    }
+
+    // MARK: - Masking
+
+    func syncMaskOverlay(rerender: Bool = true) {
+        let nextID: UUID? = (tab == .mask && showMaskOverlay) ? selectedMaskID : nil
+        guard RenderService.shared.maskOverlayID != nextID else { return }
+        RenderService.shared.maskOverlayID = nextID
+        if rerender { RenderService.shared.render(selectedItems) }
+    }
+
+    func toggleMaskOverlay() {
+        showMaskOverlay.toggle()
+        syncMaskOverlay(rerender: true)
+    }
+
+    func selectMask(_ id: UUID?) {
+        selectedMaskID = id
+        syncMaskOverlay(rerender: true)
+    }
+
+    func addMask(_ kind: MaskKind) {
+        guard let item = primarySelection else { return }
+        let count = item.params.masks.filter { $0.kind == kind }.count + 1
+        let layer = MaskLayer.make(kind, index: count)
+        selectedMaskID = layer.id
+        if tab == .mask && showMaskOverlay {
+            RenderService.shared.maskOverlayID = layer.id
+        }
+        mutate { $0.masks.append(layer) }
+    }
+
+    func deleteMask(_ id: UUID) {
+        mutate { $0.masks.removeAll { $0.id == id } }
+        if selectedMaskID == id {
+            selectedMaskID = primarySelection?.params.masks.last?.id
+            syncMaskOverlay(rerender: true)
+        }
+    }
+
+    func deleteSelectedMask() {
+        guard let id = selectedMaskID else { return }
+        deleteMask(id)
+    }
+
+    func mutateSelectedMask(record shouldRecord: Bool = true, coalesce: AnyHashable? = nil,
+                            _ f: @escaping (inout MaskLayer) -> Void) {
+        guard let id = selectedMaskID else { return }
+        if shouldRecord {
+            mutate(coalesce: coalesce) { p in
+                if let idx = p.masks.firstIndex(where: { $0.id == id }) {
+                    f(&p.masks[idx])
+                }
+            }
+        } else {
+            for item in selectedItems {
+                if let idx = item.params.masks.firstIndex(where: { $0.id == id }) {
+                    f(&item.params.masks[idx])
+                }
+            }
+            RenderService.shared.render(selectedItems)
+        }
     }
 
     /// Lightroom keys: 0–5 stars, 6–9 colour labels, P pick, X / Delete / ⌘⌫ reject,

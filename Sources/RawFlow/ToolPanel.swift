@@ -138,6 +138,8 @@ struct ToolPanel: View {
                 TransformControls()
             case .gainMap:
                 GainMapControls()
+            case .mask:
+                MaskControls()
             case .heal:
                 HealControls()
             }
@@ -782,5 +784,335 @@ struct HealControls: View {
                 f(&p.healSpots[idx])
             }
         }
+    }
+}
+
+/// Lightroom-style local adjustment Masking panel:
+/// Linear Gradient, Radial Gradient, Brush, Luminance Range, Color Range, AI Subject, and AI Sky,
+/// with per-mask local exposure, tone, color, and detail sliders.
+struct MaskControls: View {
+    @Environment(AppModel.self) var model
+
+    private var masks: [MaskLayer] { model.primarySelection?.params.masks ?? [] }
+    private var selected: MaskLayer? { model.selectedMask }
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: L("蒙版"), icon: "circle.dashed") {
+                model.mutate { $0.masks = [] }
+                model.selectMask(nil)
+            }
+
+            // Quick-add mask buttons (2-column grid)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                ForEach(MaskKind.allCases) { kind in
+                    Button {
+                        model.addMask(kind)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: kind.icon)
+                                .font(.system(size: 11))
+                            Text(kind.label)
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+
+            // Mask layer list
+            if !masks.isEmpty {
+                Divider().padding(.vertical, 4)
+                VStack(spacing: 4) {
+                    ForEach(masks) { mask in
+                        let isSelected = mask.id == model.selectedMaskID
+                        HStack(spacing: 6) {
+                            Button {
+                                model.mutate { p in
+                                    if let i = p.masks.firstIndex(where: { $0.id == mask.id }) {
+                                        p.masks[i].enabled.toggle()
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: mask.enabled ? "eye" : "eye.slash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(mask.enabled ? .primary : .tertiary)
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+
+                            Image(systemName: mask.kind.icon)
+                                .font(.system(size: 11))
+                                .foregroundStyle(isSelected ? Color.cyan : .secondary)
+
+                            Text(mask.name)
+                                .font(.callout)
+                                .lineLimit(1)
+                                .foregroundStyle(mask.enabled ? .primary : .secondary)
+
+                            Spacer(minLength: 4)
+
+                            if mask.inverted {
+                                Image(systemName: "circle.lefthalf.filled")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Button {
+                                model.deleteMask(mask.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(isSelected ? Color.cyan.opacity(0.16) : Color.white.opacity(0.04))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(isSelected ? Color.cyan.opacity(0.55) : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.selectMask(mask.id) }
+                    }
+                }
+            } else {
+                Text(L("点击上方按钮创建蒙版，可对局部区域独立调整曝光、色彩与细节。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+            }
+
+            if let mask = selected {
+                Divider().padding(.vertical, 4)
+
+                HStack {
+                    Toggle(L("显示覆盖 (O)"), isOn: Binding(
+                        get: { model.showMaskOverlay },
+                        set: { _ in model.toggleMaskOverlay() }
+                    ))
+                    .toggleStyle(.switch)
+                }
+
+                Toggle(L("反转蒙版 (I)"), isOn: Binding(
+                    get: { mask.inverted },
+                    set: { v in model.mutateSelectedMask { $0.inverted = v } }
+                ))
+                .toggleStyle(.switch)
+
+                BarSlider(
+                    label: L("不透明度"),
+                    value: Binding(
+                        get: { mask.opacity },
+                        set: { v in model.mutateSelectedMask(coalesce: "mask.opacity") { $0.opacity = v } }
+                    ),
+                    range: 0...1, centered: false, fmt: "%.2f", resetValue: 1.0,
+                    onReset: { model.mutateSelectedMask { $0.opacity = 1.0 } }
+                )
+
+                // Kind-specific controls
+                kindControls(mask)
+
+                Divider().padding(.vertical, 4)
+
+                SectionHeader(title: L("局部曝光与影调"), icon: "sun.max") {
+                    model.mutateSelectedMask { $0.adjust = MaskAdjust() }
+                }
+                maskAdjustSlider(L("曝光"), \.exposure, -4...4, unit: " EV", fmt: "%+.2f", mask: mask)
+                maskAdjustSlider(L("对比度"), \.contrast, -1...1, mask: mask)
+                maskAdjustSlider(L("高光"), \.highlights, -1...1, mask: mask)
+                maskAdjustSlider(L("阴影"), \.shadows, -1...1, mask: mask)
+                maskAdjustSlider(L("白色"), \.whites, -1...1, mask: mask)
+                maskAdjustSlider(L("黑色"), \.blacks, -1...1, mask: mask)
+
+                SectionHeader(title: L("局部色彩"), icon: "paintpalette") {
+                    model.mutateSelectedMask {
+                        $0.adjust.temperature = 0; $0.adjust.tint = 0; $0.adjust.saturation = 0
+                    }
+                }
+                .padding(.top, 6)
+                maskAdjustSlider(L("色温"), \.temperature, -1...1, mask: mask)
+                maskAdjustSlider(L("色调"), \.tint, -1...1, mask: mask)
+                maskAdjustSlider(L("饱和度"), \.saturation, -1...1, mask: mask)
+
+                SectionHeader(title: L("局部细节"), icon: "sparkles") {
+                    model.mutateSelectedMask {
+                        $0.adjust.clarity = 0; $0.adjust.sharpness = 0
+                    }
+                }
+                .padding(.top, 6)
+                maskAdjustSlider(L("清晰度"), \.clarity, -1...1, mask: mask)
+                maskAdjustSlider(L("锐化"), \.sharpness, 0...1, centered: false, fmt: "%.2f", mask: mask)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func kindControls(_ mask: MaskLayer) -> some View {
+        switch mask.kind {
+        case .radial, .subject, .sky:
+            BarSlider(
+                label: L("羽化"),
+                value: Binding(
+                    get: { mask.feather },
+                    set: { v in model.mutateSelectedMask(coalesce: "mask.feather") { $0.feather = v } }
+                ),
+                range: 0...1, centered: false, fmt: "%.2f", resetValue: 0.5,
+                onReset: { model.mutateSelectedMask { $0.feather = 0.5 } }
+            )
+            if mask.kind == .radial {
+                Text(L("拖动中心移动 · 拖动白点缩放半径 · 拖动青点旋转 · ⌥ 拖动画布"))
+                    .font(.caption).foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .linear:
+            Text(L("拖动青/白端点调整渐变方向与范围 · 拖动黄点整体平移 · 空白处拖拽重画"))
+                .font(.caption).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .brush:
+            Picker("", selection: Binding(
+                get: { model.maskBrushErase },
+                set: { model.maskBrushErase = $0 }
+            )) {
+                Text(L("画笔添加")).tag(false)
+                Text(L("橡皮擦除")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            BarSlider(
+                label: L("画笔大小"),
+                value: Binding(
+                    get: { model.maskBrushRadius * 100 },
+                    set: { model.maskBrushRadius = $0 / 100 }
+                ),
+                range: 0.8...25.0, centered: false, fmt: "%.1f", unit: "%", resetValue: 4.5,
+                onReset: { model.maskBrushRadius = 0.045 }
+            )
+            BarSlider(
+                label: L("画笔羽化"),
+                value: Binding(
+                    get: { model.maskBrushFeather },
+                    set: { model.maskBrushFeather = $0 }
+                ),
+                range: 0...1, centered: false, fmt: "%.2f", resetValue: 0.55,
+                onReset: { model.maskBrushFeather = 0.55 }
+            )
+            BarSlider(
+                label: L("流量"),
+                value: Binding(
+                    get: { model.maskBrushFlow },
+                    set: { model.maskBrushFlow = $0 }
+                ),
+                range: 0.05...1, centered: false, fmt: "%.2f", resetValue: 0.85,
+                onReset: { model.maskBrushFlow = 0.85 }
+            )
+            if !mask.strokes.isEmpty {
+                HStack {
+                    Button(L("撤销一笔")) {
+                        model.mutateSelectedMask { if !$0.strokes.isEmpty { $0.strokes.removeLast() } }
+                    }
+                    Spacer()
+                    Button(L("清空笔触")) {
+                        model.mutateSelectedMask { $0.strokes = [] }
+                    }
+                }
+                .buttonStyle(.glass)
+            }
+            Text(L("在照片上涂抹 · [ / ] 缩放画笔 · ⌥ 拖动画布"))
+                .font(.caption).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .luminance:
+            BarSlider(
+                label: L("暗部起点"),
+                value: Binding(
+                    get: { mask.lumaMin },
+                    set: { v in model.mutateSelectedMask(coalesce: "mask.lumaMin") { $0.lumaMin = min(v, $0.lumaMax) } }
+                ),
+                range: 0...1, centered: false, fmt: "%.2f", resetValue: 0.55,
+                onReset: { model.mutateSelectedMask { $0.lumaMin = 0.55 } }
+            )
+            BarSlider(
+                label: L("亮部终点"),
+                value: Binding(
+                    get: { mask.lumaMax },
+                    set: { v in model.mutateSelectedMask(coalesce: "mask.lumaMax") { $0.lumaMax = max(v, $0.lumaMin) } }
+                ),
+                range: 0...1, centered: false, fmt: "%.2f", resetValue: 1.0,
+                onReset: { model.mutateSelectedMask { $0.lumaMax = 1.0 } }
+            )
+            BarSlider(
+                label: L("羽化"),
+                value: Binding(
+                    get: { mask.feather },
+                    set: { v in model.mutateSelectedMask(coalesce: "mask.feather") { $0.feather = v } }
+                ),
+                range: 0...1, centered: false, fmt: "%.2f", resetValue: 0.5,
+                onReset: { model.mutateSelectedMask { $0.feather = 0.5 } }
+            )
+
+        case .color:
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color(hue: mask.targetHue / 360.0, saturation: mask.targetSat, brightness: max(0.25, mask.targetLuma)))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 1))
+                Text(L("点击照片吸取目标颜色"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            BarSlider(
+                label: L("容差"),
+                value: Binding(
+                    get: { mask.colorTolerance },
+                    set: { v in model.mutateSelectedMask(coalesce: "mask.colorTol") { $0.colorTolerance = v } }
+                ),
+                range: 0.05...1, centered: false, fmt: "%.2f", resetValue: 0.30,
+                onReset: { model.mutateSelectedMask { $0.colorTolerance = 0.30 } }
+            )
+            BarSlider(
+                label: L("羽化"),
+                value: Binding(
+                    get: { mask.feather },
+                    set: { v in model.mutateSelectedMask(coalesce: "mask.feather") { $0.feather = v } }
+                ),
+                range: 0...1, centered: false, fmt: "%.2f", resetValue: 0.5,
+                onReset: { model.mutateSelectedMask { $0.feather = 0.5 } }
+            )
+        }
+    }
+
+    private func maskAdjustSlider(_ label: String, _ key: WritableKeyPath<MaskAdjust, Double>,
+                                  _ range: ClosedRange<Double>, unit: String = "",
+                                  centered: Bool = true, fmt: String = "%+.2f",
+                                  mask: MaskLayer) -> some View {
+        BarSlider(
+            label: label,
+            value: Binding(
+                get: { mask.adjust[keyPath: key] },
+                set: { v in model.mutateSelectedMask(coalesce: key) { $0.adjust[keyPath: key] = v } }
+            ),
+            range: range,
+            centered: centered,
+            fmt: fmt,
+            unit: unit,
+            resetValue: 0.0,
+            onReset: { model.mutateSelectedMask { $0.adjust[keyPath: key] = 0.0 } }
+        )
     }
 }

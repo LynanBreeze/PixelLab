@@ -22,6 +22,7 @@ struct ContentView: View {
             CropOverlay()
             PerspectiveOverlay()
             DropperOverlay()
+            MaskOverlay()
             HealOverlay()
         }
         .coordinateSpace(name: "root")

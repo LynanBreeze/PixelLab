@@ -761,4 +761,99 @@ struct HDRPipelineTests {
         let cleanSignal = sampleAt(viz, x: 16, yTopDown: 32)
         #expect(dustSignal > cleanSignal + 0.2)
     }
+
+    @Test("Lightroom-style MaskPipeline applies linear, radial, brush, luminance, color, invert, and rubylith overlay")
+    func maskingPipelineTests() throws {
+        let w = 64, h = 64
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+
+        func sampleRGB(_ ci: CIImage, x: Int, yTopDown: Int) -> SIMD3<Float> {
+            let ciY = h - 1 - yTopDown
+            var out = [Float](repeating: 0, count: 4)
+            ctx.render(ci, toBitmap: &out, rowBytes: 16, bounds: CGRect(x: x, y: ciY, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return SIMD3(out[0], out[1], out[2])
+        }
+
+        let flatMid = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+
+        // 1. Linear gradient (start at top y=0.1 -> end at bottom y=0.9) + +2 EV local exposure
+        var linMask = MaskLayer.make(.linear, index: 1)
+        linMask.start = CGPoint(x: 0.5, y: 0.1)
+        linMask.end = CGPoint(x: 0.5, y: 0.9)
+        linMask.adjust.exposure = 2.0
+        let linOut = MaskPipeline.apply(flatMid, masks: [linMask])
+        #expect(sampleRGB(linOut, x: 32, yTopDown: 4).x > 0.9)   // top brightened ~4x -> ~1.0
+        #expect(abs(sampleRGB(linOut, x: 32, yTopDown: 60).x - 0.25) < 0.02) // bottom untouched
+
+        // Inverted linear gradient flips top and bottom
+        var invMask = linMask
+        invMask.inverted = true
+        let invOut = MaskPipeline.apply(flatMid, masks: [invMask])
+        #expect(abs(sampleRGB(invOut, x: 32, yTopDown: 4).x - 0.25) < 0.02)
+        #expect(sampleRGB(invOut, x: 32, yTopDown: 60).x > 0.9)
+
+        // 2. Radial gradient centered at (0.5, 0.5)
+        var radMask = MaskLayer.make(.radial, index: 1)
+        radMask.center = CGPoint(x: 0.5, y: 0.5)
+        radMask.radiusX = 0.25
+        radMask.radiusY = 0.25
+        radMask.feather = 0.2
+        radMask.adjust.exposure = 1.5
+        let radOut = MaskPipeline.apply(flatMid, masks: [radMask])
+        #expect(sampleRGB(radOut, x: 32, yTopDown: 32).x > 0.6)
+        #expect(abs(sampleRGB(radOut, x: 2, yTopDown: 2).x - 0.25) < 0.02)
+
+        // 3. Brush stroke adds mask at (0.25, 0.5) and leaves (0.75, 0.5) untouched
+        var brushMask = MaskLayer.make(.brush, index: 1)
+        brushMask.strokes = [MaskStroke(points: [CGPoint(x: 0.25, y: 0.5)], radius: 0.15, feather: 0.2, flow: 1.0, erase: false)]
+        brushMask.adjust.exposure = 1.5
+        let brushOut = MaskPipeline.apply(flatMid, masks: [brushMask])
+        #expect(sampleRGB(brushOut, x: 16, yTopDown: 32).x > 0.55)
+        #expect(abs(sampleRGB(brushOut, x: 48, yTopDown: 32).x - 0.25) < 0.02)
+
+        // 4. Luminance range mask: left half dark (0.04), right half bright (0.70)
+        let leftDark = CIImage(color: CIColor(red: 0.04, green: 0.04, blue: 0.04, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: h))
+        let rightBright = CIImage(color: CIColor(red: 0.70, green: 0.70, blue: 0.70, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 32, y: 0, width: 32, height: h))
+        let splitLuma = rightBright.composited(over: leftDark).cropped(to: rect)
+        var lumaMask = MaskLayer.make(.luminance, index: 1)
+        lumaMask.lumaMin = 0.6
+        lumaMask.lumaMax = 1.0
+        lumaMask.feather = 0.2
+        lumaMask.adjust.exposure = -1.0
+        let lumaOut = MaskPipeline.apply(splitLuma, masks: [lumaMask])
+        #expect(abs(sampleRGB(lumaOut, x: 12, yTopDown: 32).x - 0.04) < 0.01) // dark half untouched
+        #expect(sampleRGB(lumaOut, x: 48, yTopDown: 32).x < 0.42)             // bright half darkened
+
+        // 5. Color range mask: left blue, right red -> target blue (hue 240°)
+        let leftBlue = CIImage(color: CIColor(red: 0.05, green: 0.10, blue: 0.80, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: h))
+        let rightRed = CIImage(color: CIColor(red: 0.80, green: 0.08, blue: 0.05, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 32, y: 0, width: 32, height: h))
+        let splitColor = rightRed.composited(over: leftBlue).cropped(to: rect)
+        var colMask = MaskLayer.make(.color, index: 1)
+        colMask.targetHue = 232.0
+        colMask.targetSat = 0.85
+        colMask.targetLuma = 0.55
+        colMask.colorTolerance = 0.35
+        colMask.adjust.exposure = -1.0
+        let colOut = MaskPipeline.apply(splitColor, masks: [colMask])
+        #expect(sampleRGB(colOut, x: 12, yTopDown: 32).z < 0.55)             // blue darkened
+        #expect(abs(sampleRGB(colOut, x: 48, yTopDown: 32).x - 0.80) < 0.03) // red untouched
+
+        // 6. Red rubylith overlay tints masked region red
+        let ovOut = MaskPipeline.applyOverlay(flatMid, mask: linMask)
+        let topOv = sampleRGB(ovOut, x: 32, yTopDown: 4)
+        #expect(topOv.x > topOv.y + 0.25 && topOv.x > topOv.z + 0.25)
+
+        // 7. Params Codable round-trip preserves masks
+        var p = Params()
+        p.masks = [linMask, radMask, brushMask]
+        let encoded = try JSONEncoder().encode(p)
+        let decoded = try JSONDecoder().decode(Params.self, from: encoded)
+        #expect(decoded.masks == p.masks)
+    }
 }

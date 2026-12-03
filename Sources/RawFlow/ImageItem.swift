@@ -93,6 +93,8 @@ struct Params: Equatable, Sendable, Codable {
     var gainMap = GainMapParams()
     // 修补 / 除尘污点列表
     var healSpots: [HealSpot] = []
+    // 局部调节蒙版图层
+    var masks: [MaskLayer] = []
 }
 
 @MainActor
