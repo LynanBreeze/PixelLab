@@ -1653,4 +1653,87 @@ struct HDRPipelineTests {
         )
         #expect(exported != nil)
     }
+
+    @Test("Apple ProRAW DNG uses embedded ISO Gain Map matching Preview.app HDR brightness")
+    func proRAWEmbeddedGainMapMatchesPreview() async throws {
+        let dng = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/IMG_2606.DNG")
+        guard FileManager.default.fileExists(atPath: dng.path) else { return }
+
+        let embedded = try #require(Renderer.loadEmbeddedGainMap(for: dng))
+        #expect(embedded.alternateHeadroom > 2.0)
+
+        let r = Renderer.shared
+        var p = try #require(await r.defaults(for: dng))
+        #expect(p.hdrHeadroom >= 2.2)
+
+        p.hdr = false
+        let sdrPrev = try #require(await r.preview(url: dng, params: p, histogram: false))
+        let sdrLuma = avgLuma(sdrPrev.image)
+
+        p.hdr = true
+        let hdrPrev = try #require(await r.preview(url: dng, params: p, histogram: true))
+        let peak = maxRGB(hdrPrev.image)
+        let peakMax = max(peak.x, max(peak.y, peak.z))
+        #expect(hdrPrev.image.contentHeadroom > 3.0)
+        #expect(peakMax > 3.0)
+        #expect((hdrPrev.histogram?.hdrPixelRatio ?? 0) > 0.20)
+        #expect(avgLuma(hdrPrev.image) > sdrLuma)
+
+        let gmMask = try #require(await r.preview(url: dng, params: p, histogram: false, gainMapMask: true))
+        #expect(avgLuma(gmMask.image) > 0.15)
+
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("PixelLab-ProRAW-Test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let outURL = try #require(await r.export(
+            url: dng, params: p, folder: outDir,
+            options: ExportOptions(format: .jpeg, quality: 0.9, size: .small, colorSpace: .p3, hdrMode: .gainMap, keepMetadata: false)
+        ))
+        let expPeak = maxRGB(outURL)
+        #expect(max(expPeak.x, max(expPeak.y, expPeak.z)) > 3.0)
+
+        // Verify styled ProRAW DNG (IMG_2340.DNG) matches Preview.app color saturation & highlight brightness
+        let dng2 = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/IMG_2340.DNG")
+        if FileManager.default.fileExists(atPath: dng2.path),
+           let src2 = CGImageSourceCreateWithURL(dng2 as CFURL, nil),
+           let prevCG = CGImageSourceCreateThumbnailAtIndex(src2, 0, [
+               kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: 1200,
+               kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR,
+           ] as CFDictionary) {
+            var p2 = try #require(await r.defaults(for: dng2))
+            #expect(p2.cameraLook == true)
+            p2.hdr = true
+            let hdr2 = try #require(await r.preview(url: dng2, params: p2, histogram: true))
+            let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+            func measure(_ cg: CGImage) -> (meanY: Double, p95Y: Double, meanSat: Double) {
+                let ci = CIImage(cgImage: cg)
+                let s = min(1.0, 320.0 / max(ci.extent.width, ci.extent.height))
+                let sm = ci.transformed(by: CGAffineTransform(scaleX: s, y: s))
+                let w = Int(sm.extent.width.rounded()), h = Int(sm.extent.height.rounded())
+                var px = [Float](repeating: 0, count: w * h * 4)
+                ctx.render(sm, toBitmap: &px, rowBytes: w * 16, bounds: sm.extent, format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+                var ys = [Double](), sats = [Double]()
+                for i in stride(from: 0, to: px.count, by: 4) {
+                    let R = Double(max(0, px[i])), G = Double(max(0, px[i + 1])), B = Double(max(0, px[i + 2]))
+                    ys.append(0.2289746 * R + 0.6917385 * G + 0.0792869 * B)
+                    let mx = max(R, max(G, B)), mn = min(R, min(G, B))
+                    if mx > 0.02 { sats.append((mx - mn) / mx) }
+                }
+                ys.sort()
+                let meanY = ys.reduce(0, +) / Double(max(1, ys.count))
+                let p95Y = ys[min(ys.count - 1, Int(Double(ys.count - 1) * 0.95))]
+                let meanSat = sats.reduce(0, +) / Double(max(1, sats.count))
+                return (meanY, p95Y, meanSat)
+            }
+            let ref = measure(prevCG)
+            let got = measure(hdr2.image)
+            print(String(format: "IMG_2340 Preview HDR: meanY=%.3f p95Y=%.3f sat=%.3f | PixelLab HDR: meanY=%.3f p95Y=%.3f sat=%.3f",
+                         ref.meanY, ref.p95Y, ref.meanSat, got.meanY, got.p95Y, got.meanSat))
+            #expect(abs(got.meanY - ref.meanY) < 0.06)
+            #expect(abs(got.p95Y - ref.p95Y) < 0.15)
+            #expect(abs(got.meanSat - ref.meanSat) < 0.04)
+        }
+    }
 }

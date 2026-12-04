@@ -47,26 +47,37 @@ actor Renderer {
     }
 
     private enum DecodeSource {
-        case raw(CIRAWFilter)
+        case raw(CIRAWFilter, EmbeddedGainMap?)
         case raster(RasterSource)
 
         var isLocalToneMapSupported: Bool {
             switch self {
-            case .raw(let f): f.isLocalToneMapSupported
+            case .raw(let f, _): f.isLocalToneMapSupported
             case .raster: false
             }
         }
 
+        var hasEmbeddedGainMap: Bool {
+            switch self {
+            case .raw(_, let gm): gm != nil
+            case .raster: false
+            }
+        }
+
+        var usesAppleISOGainMapPipeline: Bool {
+            !isLocalToneMapSupported || hasEmbeddedGainMap
+        }
+
         var skipLumaHDRBoost: Bool {
             switch self {
-            case .raw(let f): f.isLocalToneMapSupported
+            case .raw(let f, let gm): f.isLocalToneMapSupported || gm != nil
             case .raster(let r): r.hasNativeHDR
             }
         }
 
         var nativeSize: CGSize {
             switch self {
-            case .raw(let f): f.nativeSize
+            case .raw(let f, _): f.nativeSize
             case .raster(let r): r.nativeSize
             }
         }
@@ -74,6 +85,7 @@ actor Renderer {
 
     private var filters: [URL: CIRAWFilter] = [:]
     private var order: [URL] = []
+    private var embeddedGainMapCache: [URL: EmbeddedGainMap?] = [:]
     private var rasterCache: [URL: RasterSource] = [:]
     private var rasterOrder: [URL] = []
     private let maxCached = 10
@@ -93,6 +105,16 @@ actor Renderer {
             p.colorNR = Double(f.colorNoiseReductionAmount)
             p.moire = Double(f.moireReductionAmount)
             p.lensCorrection = f.isLensCorrectionEnabled || (LensfunDB.shared.match(url: url) != nil)
+            if let gm = embeddedGainMap(for: url) {
+                if gm.alternateHeadroom > 2.0 {
+                    p.hdrHeadroom = min(4.0, (Double(gm.alternateHeadroom) * 10.0).rounded(.up) / 10.0)
+                }
+                if f.isLocalToneMapSupported && CameraLookMatcher.hasEmbeddedPreview(url) {
+                    // Apple ProRAW embeds Photographic Style / Smart HDR tone & color in its
+                    // preview JPEG and computes the ISO Gain Map strictly against that preview.
+                    p.cameraLook = true
+                }
+            }
             return p
         }
         guard CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) != nil else { return nil }
@@ -157,7 +179,7 @@ actor Renderer {
     }
 
     private func previewSource(_ url: URL) -> DecodeSource? {
-        if AppModel.isRAW(url), let f = previewFilter(url) { return .raw(f) }
+        if AppModel.isRAW(url), let f = previewFilter(url) { return .raw(f, embeddedGainMap(for: url)) }
         if let r = rasterCache[url] {
             rasterOrder.removeAll { $0 == url }; rasterOrder.append(url)
             return .raster(r)
@@ -170,11 +192,71 @@ actor Renderer {
     }
 
     private func fullResSource(_ url: URL) -> DecodeSource? {
-        if AppModel.isRAW(url), let f = fullResFilter(url) { return .raw(f) }
+        if AppModel.isRAW(url), let f = fullResFilter(url) { return .raw(f, embeddedGainMap(for: url)) }
         if let c = fullResRasterCache, c.url == url { return .raster(c.raster) }
         guard let r = decodeRaster(url, maxLongEdge: nil) else { return nil }
         fullResRasterCache = (url, r)
         return .raster(r)
+    }
+
+    private func embeddedGainMap(for url: URL) -> EmbeddedGainMap? {
+        if let cached = embeddedGainMapCache[url] { return cached }
+        let gm = Self.loadEmbeddedGainMap(for: url)
+        embeddedGainMapCache[url] = gm
+        return gm
+    }
+
+    static func loadEmbeddedGainMap(for url: URL) -> EmbeddedGainMap? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any]
+        let hdrAux = isoAux == nil
+            ? (CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeHDRGainMap) as? [CFString: Any])
+            : nil
+        guard let aux = isoAux ?? hdrAux,
+              let desc = aux[kCGImageAuxiliaryDataInfoDataDescription] as? [String: Any],
+              let rawData = aux[kCGImageAuxiliaryDataInfoData] as? Data,
+              let w = (desc["Width"] as? NSNumber)?.intValue, w > 0,
+              let h = (desc["Height"] as? NSNumber)?.intValue, h > 0,
+              let bpr = (desc["BytesPerRow"] as? NSNumber)?.intValue, bpr >= w,
+              let provider = CGDataProvider(data: rawData as CFData)
+        else { return nil }
+
+        let linGray = CGColorSpace(name: CGColorSpace.linearGray) ?? CGColorSpaceCreateDeviceGray()
+        guard let cg = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: bpr,
+            space: linGray, bitmapInfo: CGBitmapInfo(rawValue: 0),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        ) else { return nil }
+
+        var ci = CIImage(cgImage: cg)
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+           let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.int32Value, orient != 1 {
+            ci = ci.oriented(forExifOrientation: orient)
+        }
+        ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+
+        var xmp = ""
+        if let obj = aux[kCGImageAuxiliaryDataInfoMetadata] {
+            let ref = obj as CFTypeRef
+            if CFGetTypeID(ref) == CGImageMetadataGetTypeID(),
+               let data = CGImageMetadataCreateXMPData(ref as! CGImageMetadata, nil) as Data?,
+               let s = String(data: data, encoding: .utf8) { xmp = s }
+        }
+        if isoAux != nil {
+            let minStops = Float(xmlTag("HDRToneMap:GainMapMin", in: xmp).flatMap(Double.init) ?? 0.0)
+            let maxStops = Float(xmlTag("HDRToneMap:GainMapMax", in: xmp).flatMap(Double.init) ?? 2.0)
+            let gamma = Float(max(0.05, xmlTag("HDRToneMap:Gamma", in: xmp).flatMap(Double.init) ?? 1.0))
+            let baseOff = Float(max(0.0, xmlTag("HDRToneMap:BaseOffset", in: xmp).flatMap(Double.init) ?? 1e-5))
+            let altOff = Float(max(0.0, xmlTag("HDRToneMap:AlternateOffset", in: xmp).flatMap(Double.init) ?? Double(baseOff)))
+            let altH = Float(max(0.05, xmlTag("HDRToneMap:AlternateHeadroom", in: xmp).flatMap(Double.init) ?? Double(maxStops)))
+            guard maxStops > 0.05 else { return nil }
+            return EmbeddedGainMap(image: ci, minStops: minStops, maxStops: maxStops, gamma: gamma,
+                                   baseOffset: baseOff, alternateOffset: altOff, alternateHeadroom: altH)
+        }
+        let linH = xmlTag("HDRGainMap:HDRGainMapHeadroom", in: xmp).flatMap(Double.init) ?? 2.0
+        let stops = Float(max(0.05, log2(max(1.05, linH))))
+        return EmbeddedGainMap(image: ci, minStops: 0, maxStops: stops, gamma: 1.0,
+                               baseOffset: 0, alternateOffset: 0, alternateHeadroom: stops)
     }
 
     /// True when the source image has more pixels than `previewLongEdge`, so a 1:1
@@ -235,7 +317,7 @@ actor Renderer {
         let gmScale = params.gainMap.scale.scale
         if params.hdr && gainMapMask {
             let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
-            if !f.isLocalToneMapSupported,
+            if f.usesAppleISOGainMapPipeline,
                let p3 = CGColorSpace(name: CGColorSpace.displayP3),
                let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale),
                let appleGM = Self.extractISOGainMap(
@@ -250,7 +332,7 @@ actor Renderer {
                 let mask = HDRPipeline.applyGainMap(
                     hdr: img, sdr: sdr, params: params.gainMap,
                     headroomEV: params.hdrHeadroom, showMask: true,
-                    appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops)
+                    appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops, appleGM.gamma)
                 )
                 if let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8,
                                               colorSpace: p3, deferred: false) {
@@ -266,7 +348,7 @@ actor Renderer {
         }
         if params.hdr && !sdrProof {
             var finalImg = img
-            if !f.isLocalToneMapSupported {
+            if f.usesAppleISOGainMapPipeline {
                 let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
                    let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale) {
@@ -284,7 +366,7 @@ actor Renderer {
                                 hdr: img, sdr: sdr, params: params.gainMap,
                                 headroomEV: params.hdrHeadroom, showMask: false,
                                 forceReconstruct: true,
-                                appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops)
+                                appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops, appleGM.gamma)
                             )
                         }
                     } else if params.gainMap.isIdentity,
@@ -430,7 +512,7 @@ actor Renderer {
                 let rawScale = min(1.0, neededLong / nativeLong)
                 if rawScale < 0.98 { rawF.scaleFactor = Float(rawScale) }
             }
-            f = .raw(rawF)
+            f = .raw(rawF, embeddedGainMap(for: url))
         } else {
             guard let raster = decodeRaster(url, maxLongEdge: nil) else { return nil }
             f = .raster(raster)
@@ -492,7 +574,7 @@ actor Renderer {
             let base = HDRPipeline.toneMapToSDR(sdrRaw, ctx: ctx)
             let sdrBaseForGainMap: CIImage? = base
             let isGainMapExport = o.format == .jpeg || (o.format == .heif && o.hdrMode == .gainMap)
-            if !f.isLocalToneMapSupported, let sdrBase = sdrBaseForGainMap {
+            if f.usesAppleISOGainMapPipeline, let sdrBase = sdrBaseForGainMap {
                 // Gain Map HEIC/JPEG exports with default GainMapParams go straight into
                 // `writeDualGainMap`'s `encodeAppleISOGainMap` (single-pass, exact HDR_iOS17 pipeline).
                 // Direct HDR exports or custom GainMapParams reconstruct through Apple's ISO Gain Map first.
@@ -507,7 +589,7 @@ actor Renderer {
                             img = HDRPipeline.applyGainMap(
                                 hdr: img, sdr: sdrBase, params: params.gainMap,
                                 headroomEV: params.hdrHeadroom, showMask: false,
-                                appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops)
+                                appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops, appleGM.gamma)
                             )
                             needsHDRStats = true
                         }
@@ -645,7 +727,7 @@ actor Renderer {
         primaryWidth: Int? = nil,
         primaryHeight: Int? = nil,
         gainMapScale: CGFloat? = nil
-    ) -> (cgImage: CGImage, minStops: Double, maxStops: Double, resized: Bool)? {
+    ) -> (cgImage: CGImage, minStops: Double, maxStops: Double, gamma: Double, resized: Bool)? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
               var aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any]
         else { return nil }
@@ -670,16 +752,18 @@ actor Renderer {
 
         var minStops = 0.0
         var maxStops = 2.0
+        var gamma = 1.0
         if let obj = aux[kCGImageAuxiliaryDataInfoMetadata] {
             let ref = obj as CFTypeRef
             if CFGetTypeID(ref) == CGImageMetadataGetTypeID(),
                let metaData = CGImageMetadataCreateXMPData(ref as! CGImageMetadata, nil) as Data?,
                let xmp = String(data: metaData, encoding: .utf8) {
-                if let mn = xmlTag("HDRToneMap:GainMapMin", in: xmp).flatMap(Double.init) { minStops = max(0.0, mn) }
+                if let mn = xmlTag("HDRToneMap:GainMapMin", in: xmp).flatMap(Double.init) { minStops = max(-4.0, mn) }
                 if let mx = xmlTag("HDRToneMap:GainMapMax", in: xmp).flatMap(Double.init) { maxStops = max(minStops + 0.05, mx) }
+                if let gm = xmlTag("HDRToneMap:Gamma", in: xmp).flatMap(Double.init) { gamma = max(0.05, gm) }
             }
         }
-        return (cg, minStops, maxStops, origW != nil && origW != w)
+        return (cg, minStops, maxStops, gamma, origW != nil && origW != w)
     }
 
     /// Bilinearly downsamples an 8-bit grayscale Gain Map auxiliary dictionary when ImageIO
@@ -1170,7 +1254,7 @@ actor Renderer {
         if AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) {
             let long = max(f.nativeSize.width, f.nativeSize.height, 1)
             f.scaleFactor = Float(min(1, 600 / long))
-            src = .raw(f)
+            src = .raw(f, nil)
         } else if let r = decodeRaster(url, maxLongEdge: 600) {
             src = .raster(r)
         } else {
@@ -1265,12 +1349,15 @@ actor Renderer {
         let lensProfile = p.lensCorrection ? url.flatMap { LensfunDB.shared.match(url: $0) } : nil
         var img: CIImage
         switch src {
-        case .raw(let f):
+        case .raw(let f, let embeddedGM):
             f.exposure = Float(p.exposure)
-            if f.isLocalToneMapSupported {
-                // Apple ProRAW DNGs carry an embedded Local Tone Map tuned for `extendedDynamicRangeAmount == 0`
-                // (matching macOS Preview.app). EDR > 1.0 over-attenuates ProRAW exposure and peaks, so SDR uses
-                // edr = 0 and HDR uses Apple's default EDR range (capped at 1.0) without artificial exposure offsets.
+            if embeddedGM != nil {
+                // Apple ProRAW DNG with embedded ISO 21496-1 Gain Map:
+                // Decode with edr = 0 (exact ProRAW Local Tone Map base matching Preview.app SDR)
+                // and expand HDR via the embedded Gain Map below (CIRAWFilter's edr > 0 ignores
+                // the embedded Gain Map and darkens midtones).
+                f.extendedDynamicRangeAmount = 0
+            } else if f.isLocalToneMapSupported {
                 f.extendedDynamicRangeAmount = p.hdr && p.hdrHeadroom > 0
                     ? Float(min(1.0, max(0.0, 0.5 + p.hdrHeadroom * 0.25)))
                     : 0
@@ -1312,6 +1399,9 @@ actor Renderer {
         if p.cameraLook, p.cameraLookAmount > 0.001, let url,
            let lut = CameraLookMatcher.shared.lut(for: url, context: ctx) {
             img = CameraLookMatcher.apply(img, lut: lut, amount: p.cameraLookAmount)
+        }
+        if case .raw(_, let embeddedGM?) = src, p.hdr && p.hdrHeadroom > 0.001 {
+            img = HDRPipeline.applyEmbeddedISOGainMap(img, gainMap: embeddedGM, headroomEV: p.hdrHeadroom)
         }
         if !p.customLUT.isEmpty, p.customLUTAmount > 0.001,
            let lut = CustomLUTStore.shared.lut(id: p.customLUT) {
