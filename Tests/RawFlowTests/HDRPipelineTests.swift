@@ -679,7 +679,23 @@ struct HDRPipelineTests {
         #expect(!item.params.gainMap.isIdentity)
         #expect(abs(item.params.gainMap.strength - 1.5) < 1e-6)
 
-        // Main-layer edit must automatically reset GainMapParams
+        // Geometry, detail, and dust-healing edits do not alter the Gain Map and must preserve GainMapParams
+        model.mutate {
+            $0.crop = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+            $0.straighten = 3.5
+            $0.quarterTurns = 1
+            $0.flipH = true
+            $0.distortion = -0.2
+            $0.sharpness = 0.4
+            $0.luminanceNR = 0.25
+            $0.defringePurple = 0.3
+            $0.grainAmount = 0.2
+            $0.healSpots = [HealSpot(target: CGPoint(x: 0.5, y: 0.5), source: CGPoint(x: 0.4, y: 0.4))]
+        }
+        #expect(!item.params.gainMap.isIdentity)
+        #expect(abs(item.params.gainMap.strength - 1.5) < 1e-6)
+
+        // Tonal/color main-layer edit must automatically reset GainMapParams
         model.set(\.exposure, 0.5)
         #expect(item.params.gainMap.isIdentity)
 

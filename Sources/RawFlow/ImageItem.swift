@@ -136,6 +136,39 @@ struct Params: Equatable, Sendable, Codable {
     var healSpots: [HealSpot] = []
     // 局部调节蒙版图层
     var masks: [MaskLayer] = []
+
+    /// True when changing from `other` to `self` alters tonal, color, HDR headroom,
+    /// LUT/style, or mask adjustments that affect the underlying HDR/SDR Gain Map.
+    /// Pure geometry (crop, aspect, rotate, flip, straighten, perspective, distortion, CA),
+    /// detail (sharpen, NR, moire, defringe, grain), and dust healing preserve Gain Map edits.
+    func affectsGainMap(comparedTo other: Params) -> Bool {
+        hdr != other.hdr
+            || hdrHeadroom != other.hdrHeadroom
+            || exposure != other.exposure
+            || contrast != other.contrast
+            || boost != other.boost
+            || highlights != other.highlights
+            || shadows != other.shadows
+            || whites != other.whites
+            || blacks != other.blacks
+            || temperature != other.temperature
+            || tint != other.tint
+            || saturation != other.saturation
+            || vibrance != other.vibrance
+            || texture != other.texture
+            || clarity != other.clarity
+            || dehaze != other.dehaze
+            || vignette != other.vignette
+            || lensCorrection != other.lensCorrection
+            || style != other.style
+            || styleAmount != other.styleAmount
+            || cameraLook != other.cameraLook
+            || cameraLookAmount != other.cameraLookAmount
+            || customLUT != other.customLUT
+            || customLUTAmount != other.customLUTAmount
+            || grade != other.grade
+            || masks != other.masks
+    }
 }
 
 @MainActor

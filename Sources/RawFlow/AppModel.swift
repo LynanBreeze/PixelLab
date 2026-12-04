@@ -460,9 +460,10 @@ final class AppModel {
         guard !items.isEmpty else { return }
         let before = snapshot(items)
         for i in items {
-            let oldGain = i.params.gainMap
+            let oldParams = i.params
             apply(&i.params, i.defaults ?? Params())
-            if !oldGain.isIdentity && i.params.gainMap == oldGain {
+            if !oldParams.gainMap.isIdentity && i.params.gainMap == oldParams.gainMap
+                && i.params.affectsGainMap(comparedTo: oldParams) {
                 i.params.gainMap = GainMapParams()
             }
         }
@@ -481,9 +482,10 @@ final class AppModel {
         guard !items.isEmpty else { return }
         let before = snapshot(items)
         for i in items {
-            let oldGain = i.params.gainMap
+            let oldParams = i.params
             f(&i.params)
-            if !oldGain.isIdentity && i.params.gainMap == oldGain {
+            if !oldParams.gainMap.isIdentity && i.params.gainMap == oldParams.gainMap
+                && i.params.affectsGainMap(comparedTo: oldParams) {
                 i.params.gainMap = GainMapParams()
             }
         }
@@ -497,9 +499,10 @@ final class AppModel {
         guard !items.isEmpty else { return }
         let before = snapshot(items)
         for i in items {
-            let oldGain = i.params.gainMap
+            let oldParams = i.params
             f(i, &i.params)
-            if !oldGain.isIdentity && i.params.gainMap == oldGain {
+            if !oldParams.gainMap.isIdentity && i.params.gainMap == oldParams.gainMap
+                && i.params.affectsGainMap(comparedTo: oldParams) {
                 i.params.gainMap = GainMapParams()
             }
         }
