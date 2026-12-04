@@ -1142,6 +1142,21 @@ actor Renderer {
         return min(15, max(-15, a * 180 / .pi))
     }
 
+    private static func estimateHeadroomEV(_ img: CIImage, ctx: CIContext) -> Double {
+        let e = img.extent
+        guard e.width > 0, e.height > 0 else { return 0 }
+        let long = max(e.width, e.height)
+        let sample: CIImage
+        if long > 320 {
+            let s = 320.0 / long
+            sample = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        } else {
+            sample = img
+        }
+        let tagged = ctx.calculateHDRStats(for: sample) ?? sample
+        return max(0.0, log2(max(1.0, Double(tagged.contentHeadroom))))
+    }
+
     func build(_ f: CIRAWFilter, _ p: Params, url: URL? = nil, cacheKeyPrefix: String = "", skip: RenderSkip = []) -> CIImage? {
         f.exposure = Float(p.exposure)
         if f.isLocalToneMapSupported {
@@ -1207,8 +1222,16 @@ actor Renderer {
         if !f.isLocalToneMapSupported && p.hdr && p.hdrHeadroom > 0.001 {
             // Luminance-monotonic HDR boost (+0.35 EV base at default 2.0 EV headroom)
             // before Apple's ISO Gain Map encoder generates the smooth monochrome gain map.
+            // When a conservatively exposed daylight RAW has little/no intrinsic optical
+            // headroom above 1.0 (e.g. sunlit snow/clouds sitting at 0.6–0.9 linear),
+            // smoothly blend in a highlight-selective lift so the Gain Map matches iPhone HDR;
+            // high-headroom scenes (>= 1.0 EV, e.g. sunsets) have deficit == 0 (unchanged).
             let boostEV = Float(min(0.6, max(0.0, p.hdrHeadroom * 0.175)))
-            img = HDRPipeline.lumaHDRBoost(img, ev: boostEV)
+            let preHeadroomEV = Self.estimateHeadroomEV(img, ctx: ctx)
+            let t = min(1.0, max(0.0, (preHeadroomEV - 0.05) / 0.95))
+            let deficit = Float(1.0 - t * t * (3.0 - 2.0 * t))
+            let extraHighlightEV = deficit * Float(min(1.6, max(0.0, p.hdrHeadroom * 0.52)))
+            img = HDRPipeline.lumaHDRBoost(img, ev: boostEV, extraHighlightEV: extraHighlightEV, headroomEV: Float(p.hdrHeadroom))
         }
 
         // Geometry

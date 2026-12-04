@@ -1185,6 +1185,13 @@ struct HDRPipelineTests {
         #expect(itemA.fullResPreview?.width == 2800)
         #expect(itemA.fullResBefore?.width == 2800)
 
+        // Zooming back out to 100% and editing must invalidate fullResPreview and NOT re-trigger full-res rendering
+        RenderService.shared.setZoomed(itemA, zoomed: false, compareOn: true)
+        itemA.params.exposure = 0.5
+        RenderService.shared.request(itemA)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(itemA.fullResPreview == nil)
+
         RenderService.shared.setZoomed(itemB, zoomed: true, compareOn: false)
         #expect(itemA.fullResPreview == nil)
         #expect(itemA.fullResBefore == nil)
@@ -1461,5 +1468,65 @@ struct HDRPipelineTests {
         #expect(px[2] > 0.7 && px[0] < 0.1)
         #expect(Look.cameraMenu.count == 13) // "none" + 12 Sony Creative Looks
         #expect(Look.customMenu.count >= 7)
+    }
+
+    @Test("Scene-adaptive lumaHDRBoost lifts conservative daylight ARWs while preserving high-headroom sunset ARW")
+    func sceneAdaptiveLumaHDRBoost() async throws {
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 16)
+        func evalLuma(_ v: CGFloat, ev: Float, extra: Float, headroom: Float) -> Float {
+            let img = CIImage(color: CIColor(red: v, green: v, blue: v, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+            let out = HDRPipeline.lumaHDRBoost(img, ev: ev, extraHighlightEV: extra, headroomEV: headroom)
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(out, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return px[0]
+        }
+
+        // 1. extraHighlightEV == 0 matches the baseline curve; extraHighlightEV > 0 strongly lifts diffuse white (0.70)
+        //    into HDR headroom while keeping shadows (0.05) unchanged and capping peaks below exp2(headroom).
+        let shBase = evalLuma(0.05, ev: 0.35, extra: 0.0, headroom: 2.0)
+        let shLift = evalLuma(0.05, ev: 0.35, extra: 1.04, headroom: 2.0)
+        #expect(abs(shBase - shLift) < 1e-4)
+
+        let hiBase = evalLuma(0.70, ev: 0.35, extra: 0.0, headroom: 2.0)
+        let hiLift = evalLuma(0.70, ev: 0.35, extra: 1.04, headroom: 2.0)
+        let midCloud = evalLuma(0.50, ev: 0.35, extra: 1.04, headroom: 2.0)
+        #expect(hiBase < 1.0)
+        #expect(hiLift > 1.5 && hiLift < 3.0)
+        // Cloud tonal transition (0.50 -> 0.70, ratio 1.4x) must stay soft (< 1.9x output ratio, no harsh step)
+        #expect(hiLift / max(1e-4, midCloud) < 1.9)
+
+        let capOut = evalLuma(1.50, ev: 0.35, extra: 1.04, headroom: 2.0)
+        #expect(capOut <= 4.01)
+
+        // 2. Real Sony ARW verification (when local RAW samples are present)
+        let r = Renderer.shared
+        let rawDir = URL(fileURLWithPath: "/Users/lynan/Documents/RAW")
+        let daylight = rawDir.appendingPathComponent("DSC08415.ARW")
+        if FileManager.default.fileExists(atPath: daylight.path) {
+            var p = try #require(await r.defaults(for: daylight))
+            p.hdr = true
+            p.hdrHeadroom = 2.0
+            let prev = try #require(await r.preview(url: daylight, params: p))
+            #expect(prev.image.contentHeadroom > 1.8, "Daylight snow/clouds ARW should lift into HDR, got \(prev.image.contentHeadroom)")
+        }
+        let sunset = rawDir.appendingPathComponent("DSC06781.ARW")
+        if FileManager.default.fileExists(atPath: sunset.path) {
+            var p = try #require(await r.defaults(for: sunset))
+            p.hdr = true
+            p.hdrHeadroom = 2.0
+            let prev = try #require(await r.preview(url: sunset, params: p))
+            #expect(prev.image.contentHeadroom > 3.2 && prev.image.contentHeadroom < 4.0,
+                    "Sunset ARW headroom should stay unchanged (~3.6x), got \(prev.image.contentHeadroom)")
+        }
+        // Tiled HealKernel ROI must handle large high-res images cleanly without requesting full extent per tile
+        let bigRect = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        let bigImg = CIImage(color: CIColor(red: 0.4, green: 0.5, blue: 0.6, colorSpace: HDRPipeline.workingSpace)!).cropped(to: bigRect)
+        let healed = HDRPipeline.applyHealSpots(bigImg, spots: [
+            HealSpot(target: CGPoint(x: 0.8, y: 0.55), source: CGPoint(x: 0.84, y: 0.55), radius: 0.018),
+        ])
+        let healedCG = ctx.createCGImage(healed, from: bigRect, format: .RGBAh, colorSpace: HDRPipeline.workingSpace)
+        #expect(healedCG?.width == 4000 && healedCG?.height == 3000)
     }
 }

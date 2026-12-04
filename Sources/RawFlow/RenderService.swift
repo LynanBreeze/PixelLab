@@ -10,6 +10,7 @@ final class RenderService {
     private var pending: Set<UUID> = []
     private var thumbs: Set<UUID> = []
     private weak var fullResOwner: ImageItem?
+    private var isZoomed = false
     private var zoomedCompareOn = false
     private var fullResSignatures: [UUID: RenderSignature] = [:]
     private var fullResTask: Task<Void, Never>?
@@ -131,7 +132,7 @@ final class RenderService {
             } while pending.contains(id)
             inFlight.remove(id)
             item.state = ok ? .ready : .failed(L("无法解码"))
-            if fullResOwner?.id == id { scheduleFullRes(item, debounceMs: 250) }
+            if isZoomed, fullResOwner?.id == id { scheduleFullRes(item, debounceMs: 250) }
             scheduleTemplates(item)
         }
     }
@@ -152,6 +153,7 @@ final class RenderService {
 
     func setZoomed(_ item: ImageItem?, zoomed: Bool, compareOn: Bool) {
         guard zoomed, let item else {
+            isZoomed = false
             fullResTask?.cancel()
             fullResTask = nil
             fullResOwner?.fullResLoading = false
@@ -175,11 +177,13 @@ final class RenderService {
             fullResSignatures[prev.id] = nil
         }
         fullResOwner = item
+        isZoomed = true
         zoomedCompareOn = compareOn
         scheduleFullRes(item, debounceMs: 120)
     }
 
     private func scheduleFullRes(_ item: ImageItem, debounceMs: Int) {
+        guard isZoomed else { return }
         let sig = signature(for: item)
         let needsAfter = item.fullResPreview == nil || fullResSignatures[item.id] != sig
         let needsBefore = zoomedCompareOn && item.fullResBefore == nil
@@ -187,15 +191,15 @@ final class RenderService {
         fullResTask?.cancel()
         fullResTask = Task {
             if debounceMs > 0 { try? await Task.sleep(for: .milliseconds(debounceMs)) }
-            guard !Task.isCancelled, fullResOwner?.id == item.id else { return }
+            guard !Task.isCancelled, isZoomed, fullResOwner?.id == item.id else { return }
             await ensureDefaults(item)
-            guard !Task.isCancelled, fullResOwner?.id == item.id else { return }
+            guard !Task.isCancelled, isZoomed, fullResOwner?.id == item.id else { return }
             guard await Renderer.shared.hasHigherNativeResolution(url: item.url) else { return }
             item.fullResLoading = true
             defer { if fullResOwner?.id == item.id { item.fullResLoading = false } }
             if zoomedCompareOn && item.fullResBefore == nil, let d = item.defaults {
                 if let b = await Renderer.shared.preview(url: item.url, params: d, histogram: false, fullRes: true)?.image,
-                   !Task.isCancelled, fullResOwner?.id == item.id {
+                   !Task.isCancelled, isZoomed, fullResOwner?.id == item.id {
                     item.fullResBefore = b
                 }
             }
@@ -206,7 +210,7 @@ final class RenderService {
                     skip: latestSig.skip, sdrProof: latestSig.sdrProof,
                     gainMapMask: latestSig.showGainMapMask, visualizeSpots: latestSig.visualizeSpots,
                     maskOverlayID: latestSig.maskOverlayID, fullRes: true
-                ), !Task.isCancelled, fullResOwner?.id == item.id, signature(for: item) == latestSig {
+                ), !Task.isCancelled, isZoomed, fullResOwner?.id == item.id, signature(for: item) == latestSig {
                     item.fullResPreview = r.image
                     fullResSignatures[item.id] = latestSig
                 }

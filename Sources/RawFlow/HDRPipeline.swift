@@ -35,12 +35,12 @@ enum HDRPipeline {
     /// applies a smooth, strictly monotonic exposure lift by perceptual luminance so low-headroom
     /// scenes (e.g. blue sky gradients) preserve a physically correct bright-horizon / darker-zenith
     /// Gain Map while high-headroom speculars (e.g. sunset sun) stay completely smooth and ring-free.
-    static func lumaHDRBoost(_ img: CIImage, ev: Float) -> CIImage {
-        guard abs(ev) > 0.0001 else { return img }
+    static func lumaHDRBoost(_ img: CIImage, ev: Float, extraHighlightEV: Float = 0, headroomEV: Float = 2.0) -> CIImage {
+        guard abs(ev) > 0.0001 || extraHighlightEV > 0.0001 else { return img }
         if let res = try? HDRLumaBoostKernel.apply(
             withExtent: img.extent,
             inputs: [img],
-            arguments: ["ev": ev]
+            arguments: ["ev": ev, "extraHighlightEV": extraHighlightEV, "headroomEV": headroomEV]
         ) {
             return res
         }
@@ -943,6 +943,8 @@ private final class HDRExpandKernel: CIImageProcessorKernel {
 
 private struct HDRLumaBoostUniforms {
     var ev: Float
+    var extraHighlightEV: Float
+    var headroomEV: Float
     var dx: Int32
     var dy: Int32
     var pad0: Int32 = 0
@@ -976,6 +978,8 @@ private final class HDRLumaBoostKernel: CIImageProcessorKernel {
 
         var u = HDRLumaBoostUniforms(
             ev: arguments?["ev"] as? Float ?? 0.35,
+            extraHighlightEV: arguments?["extraHighlightEV"] as? Float ?? 0.0,
+            headroomEV: arguments?["headroomEV"] as? Float ?? 2.0,
             dx: Int32((output.region.minX - inp.region.minX).rounded()),
             dy: Int32((inp.region.maxY - output.region.maxY).rounded())
         )
@@ -998,6 +1002,8 @@ private final class HDRLumaBoostKernel: CIImageProcessorKernel {
 
     struct HDRLumaBoostUniforms {
         float ev;
+        float extraHighlightEV;
+        float headroomEV;
         int dx;
         int dy;
         int pad0;
@@ -1021,7 +1027,27 @@ private final class HDRLumaBoostKernel: CIImageProcessorKernel {
         float evScale = mix(0.25f, 0.55f, toe);
         evScale = mix(evScale, 0.90f, mid);
         evScale = mix(evScale, 1.15f, high);
-        rgb *= exp2(u.ev * evScale);
+        float totalEV = u.ev * evScale;
+        if (u.extraHighlightEV > 0.0001f) {
+            // Broad perceptual-luminance ramp matching iPhone ProRAW's empirical gain curve:
+            // keeps shadows anchored, gives blue sky a gentle gradient, and lifts clouds/snow
+            // smoothly without local contrast exaggeration or harsh cloud edges.
+            float L = pow(max(luma, 0.0f), 0.42f);
+            float hiRamp = smoothstep(0.42f, 0.96f, L);
+            totalEV += u.extraHighlightEV * hiRamp;
+        }
+        rgb *= exp2(totalEV);
+
+        if (u.extraHighlightEV > 0.0001f) {
+            float ceiling = exp2(clamp(u.headroomEV, 0.0f, 4.0f));
+            float peak = max(rgb.r, max(rgb.g, rgb.b));
+            float knee = 0.82f * ceiling;
+            if (peak > knee && peak > 1e-5f) {
+                float span = max(1e-4f, ceiling - knee);
+                float compressed = knee + span * tanh((peak - knee) / span);
+                rgb *= (compressed / peak);
+            }
+        }
 
         outTex.write(float4(rgb, px.a), gid);
     }
@@ -1652,7 +1678,34 @@ private final class HealKernel: CIImageProcessorKernel {
     override class var synchronizeInputs: Bool { false }
 
     override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
-        (arguments?["extent"] as? CGRect) ?? outputRect
+        guard let full = arguments?["extent"] as? CGRect,
+              let spots = arguments?["spots"] as? [HealSpot],
+              !spots.isEmpty else { return outputRect }
+        let w = max(1.0, full.width), h = max(1.0, full.height)
+        let longEdge = max(w, h)
+        var needed = outputRect
+        for s in spots {
+            let r = max(1.5, s.radius * longEdge)
+            let feather = min(0.98, max(0.02, s.feather))
+            let pad = ceil(r * (1.0 + 0.65 * feather) * 1.16) + 4.0
+            let tBox = CGRect(
+                x: full.minX + s.target.x * w - pad,
+                y: full.maxY - s.target.y * h - pad,
+                width: pad * 2.0,
+                height: pad * 2.0
+            )
+            if tBox.intersects(outputRect) {
+                let sBox = CGRect(
+                    x: full.minX + s.source.x * w - pad,
+                    y: full.maxY - s.source.y * h - pad,
+                    width: pad * 2.0,
+                    height: pad * 2.0
+                )
+                needed = needed.union(tBox).union(sBox)
+            }
+        }
+        let clamped = needed.integral.intersection(full)
+        return clamped.isEmpty ? outputRect : clamped
     }
 
     override class func process(with inputs: [CIImageProcessorInput]?,
