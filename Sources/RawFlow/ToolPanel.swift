@@ -382,7 +382,7 @@ struct TransformControls: View {
                     if detecting { ProgressView().controlSize(.small) } else { Label(L("自动水平"), systemImage: "level") }
                 }
                 .disabled(detecting)
-                .help(L("识别地平线并自动拉直"))
+                .help(L("优先按陀螺仪数据自动水平，无陀螺仪数据时自动识别地平线"))
             }
             .buttonStyle(.glass)
             if model.transformTool == .straightenLine {
@@ -416,13 +416,23 @@ struct TransformControls: View {
         detecting = true
         defer { detecting = false }
         var found = 0
+        var usedGyro = 0
         for item in model.selectedItems {
+            let hasGyro = item.params.guides.isEmpty
+                && Renderer.metadataHorizonAngle(for: item.url, flipH: item.params.flipH) != nil
             if let a = await Renderer.shared.detectHorizon(url: item.url, params: item.params) {
                 model.mutateItem(item) { $0.straighten = a }
                 found += 1
+                if hasGyro { usedGyro += 1 }
             }
         }
-        note = found == 0 ? L("没有识别到明确的水平线") : (model.selection.count > 1 ? L("已拉直 %d/%d 张", found, model.selection.count) : "")
+        if found == 0 {
+            note = L("没有识别到明确的水平线")
+        } else if model.selection.count > 1 {
+            note = L("已拉直 %d/%d 张", found, model.selection.count)
+        } else {
+            note = usedGyro > 0 ? L("已按陀螺仪水平矫正") : ""
+        }
     }
 }
 

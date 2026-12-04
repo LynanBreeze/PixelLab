@@ -450,3 +450,5 @@
 "点击第二个点完成拉直" = "Click second point to straighten";
 "水平" = "Horizontal";
 "竖直" = "Vertical";
+"优先按陀螺仪数据自动水平，无陀螺仪数据时自动识别地平线" = "Auto-level using gyroscope data when available, otherwise detect horizon";
+"已按陀螺仪水平矫正" = "Leveled using gyroscope data";

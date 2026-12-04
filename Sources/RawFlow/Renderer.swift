@@ -1316,8 +1316,49 @@ actor Renderer {
 
     // MARK: processing graph
 
+    /// Computes the Core Image `straighten` angle (CCW degrees, clamped to `[-15, 15]`)
+    /// from an Apple CoreMotion `AccelerationVector` `(ax, ay, az)` and EXIF orientation.
+    /// Returns `nil` for flat-lay/overhead shots (`inPlane < 0.25`) where roll is ill-defined.
+    static func accelerometerHorizonAngle(ax: Double, ay: Double, az: Double,
+                                          exifOrientation: Int, flipH: Bool = false) -> Double? {
+        _ = az
+        let gu: Double
+        let gv: Double
+        switch exifOrientation {
+        case 1, 2: gu = -ay; gv = ax
+        case 3, 4: gu = ay; gv = -ax
+        case 6, 5: gu = ax; gv = ay
+        case 8, 7: gu = -ax; gv = -ay
+        default:   gu = -ay; gv = ax
+        }
+        guard hypot(gu, gv) >= 0.25 else { return nil }
+        var deg = -atan2(gu, -gv) * 180.0 / .pi
+        if flipH { deg = -deg }
+        guard abs(deg) <= 45 else { return nil }
+        return min(15, max(-15, deg))
+    }
+
+    /// Reads hardware gravity/accelerometer roll metadata (e.g. iPhone `MakerApple["8"]`
+    /// `AccelerationVector`) without decoding pixels. Returns `nil` if absent (e.g. Sony ARW).
+    static func metadataHorizonAngle(for url: URL, flipH: Bool = false) -> Double? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let apple = props[kCGImagePropertyMakerAppleDictionary] as? [String: Any],
+              let vec = apple["8"] as? [Any], vec.count >= 3 else { return nil }
+        func num(_ v: Any) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
+        guard let ax = num(vec[0]), let ay = num(vec[1]), let az = num(vec[2]) else { return nil }
+        let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return accelerometerHorizonAngle(ax: ax, ay: ay, az: az, exifOrientation: orient, flipH: flipH)
+    }
+
     /// Angle in degrees to put into `straighten` so the horizon is level, or nil.
+    /// Prefers embedded hardware gravity/accelerometer metadata (iPhone RAW/HEIC/JPG)
+    /// and falls back to Vision horizon detection (Sony ARW, overhead shots, etc.).
     func detectHorizon(url: URL, params: Params) -> Double? {
+        if params.guides.isEmpty,
+           let gyroAngle = Self.metadataHorizonAngle(for: url, flipH: params.flipH) {
+            return gyroAngle
+        }
         var p = params
         p.straighten = 0
         guard let f = previewSource(url), let img = build(f, p, skip: .crop) else { return nil }

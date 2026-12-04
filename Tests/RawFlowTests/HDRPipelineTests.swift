@@ -1827,4 +1827,42 @@ struct HDRPipelineTests {
         let clamped = CropRotate.angle(center: center, start: pt(-45), current: pt(-65), startAngle: 5.0)
         #expect(abs(clamped - 15.0) < 1e-6)
     }
+
+    @Test("Renderer computes horizon angle from Apple AccelerationVector across orientations")
+    func appleAccelerometerHorizonAngle() throws {
+        let rad5 = 5.0 * .pi / 180.0
+        // Landscape-left (orient=1): phone tilted CW 5° -> ay = -sin(5°), ax = -cos(5°) -> CW straighten (-5°)
+        let o1 = try #require(Renderer.accelerometerHorizonAngle(ax: -cos(rad5), ay: -sin(rad5), az: 0, exifOrientation: 1))
+        #expect(abs(o1 - (-5.0)) < 1e-5)
+
+        // flipH negates the straighten angle
+        let o1Flip = try #require(Renderer.accelerometerHorizonAngle(ax: -cos(rad5), ay: -sin(rad5), az: 0, exifOrientation: 1, flipH: true))
+        #expect(abs(o1Flip - 5.0) < 1e-5)
+
+        // Portrait upright (orient=6): phone tilted CW 5° -> ax = +sin(5°), ay = -cos(5°) -> CW straighten (-5°)
+        let o6 = try #require(Renderer.accelerometerHorizonAngle(ax: sin(rad5), ay: -cos(rad5), az: 0, exifOrientation: 6))
+        #expect(abs(o6 - (-5.0)) < 1e-5)
+
+        // Landscape-right (orient=3): phone tilted CW 5° -> ay = +sin(5°), ax = +cos(5°) -> CW straighten (-5°)
+        let o3 = try #require(Renderer.accelerometerHorizonAngle(ax: cos(rad5), ay: sin(rad5), az: 0, exifOrientation: 3))
+        #expect(abs(o3 - (-5.0)) < 1e-5)
+
+        // Portrait upside-down (orient=8): phone tilted CW 5° -> ax = -sin(5°), ay = +cos(5°) -> CW straighten (-5°)
+        let o8 = try #require(Renderer.accelerometerHorizonAngle(ax: -sin(rad5), ay: cos(rad5), az: 0, exifOrientation: 8))
+        #expect(abs(o8 - (-5.0)) < 1e-5)
+
+        // Overhead / flat-lay shot rejected (falls back to Vision)
+        #expect(Renderer.accelerometerHorizonAngle(ax: 0.05, ay: 0.05, az: -0.99, exifOrientation: 1) == nil)
+
+        // Real iPhone DNG returns gyro angle; real Sony ARW returns nil
+        let dng = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/IMG_2606.DNG")
+        if FileManager.default.fileExists(atPath: dng.path) {
+            let angle = try #require(Renderer.metadataHorizonAngle(for: dng))
+            #expect(abs(angle - 0.467) < 0.05)
+        }
+        let arw = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/DSC05540.ARW")
+        if FileManager.default.fileExists(atPath: arw.path) {
+            #expect(Renderer.metadataHorizonAngle(for: arw) == nil)
+        }
+    }
 }
