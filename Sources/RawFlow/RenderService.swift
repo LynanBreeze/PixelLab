@@ -9,6 +9,30 @@ final class RenderService {
     private var inFlight: Set<UUID> = []
     private var pending: Set<UUID> = []
     private var thumbs: Set<UUID> = []
+    private weak var fullResOwner: ImageItem?
+    private var zoomedCompareOn = false
+    private var fullResSignatures: [UUID: RenderSignature] = [:]
+    private var fullResTask: Task<Void, Never>?
+
+    private struct RenderSignature: Equatable {
+        let params: Params
+        let skip: RenderSkip
+        let sdrProof: Bool
+        let showGainMapMask: Bool
+        let visualizeSpots: Bool
+        let maskOverlayID: UUID?
+    }
+
+    private func signature(for item: ImageItem) -> RenderSignature {
+        RenderSignature(
+            params: item.params,
+            skip: skip,
+            sdrProof: sdrProof,
+            showGainMapMask: showGainMapMask,
+            visualizeSpots: visualizeSpots,
+            maskOverlayID: maskOverlayID
+        )
+    }
     /// While an on-photo editor is open, previews leave out the steps it edits.
     var skip: RenderSkip = []
     /// Non-destructive SDR soft-proofing for HDR photos.
@@ -90,16 +114,23 @@ final class RenderService {
             var ok = true
             repeat {
                 pending.remove(id)
-                if let r = await Renderer.shared.preview(url: item.url, params: item.params, skip: skip, sdrProof: sdrProof, gainMapMask: showGainMapMask, visualizeSpots: visualizeSpots, maskOverlayID: maskOverlayID) {
+                let sig = signature(for: item)
+                if fullResSignatures[id] != sig {
+                    item.fullResPreview = nil
+                    fullResSignatures[id] = nil
+                    if fullResOwner?.id == id { fullResTask?.cancel() }
+                }
+                if let r = await Renderer.shared.preview(url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof, gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots, maskOverlayID: sig.maskOverlayID) {
                     item.preview = r.image
                     item.histogram = r.histogram
-                    if skip.isEmpty && !sdrProof && !showGainMapMask && !visualizeSpots && maskOverlayID == nil, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
+                    if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
                 } else {
                     ok = false
                 }
             } while pending.contains(id)
             inFlight.remove(id)
             item.state = ok ? .ready : .failed(L("无法解码"))
+            if fullResOwner?.id == id { scheduleFullRes(item, debounceMs: 250) }
             scheduleTemplates(item)
         }
     }
@@ -115,6 +146,70 @@ final class RenderService {
             let t = await Renderer.shared.templates(url: item.url, params: item.params)
             if Task.isCancelled { return }
             item.templates = t.images
+        }
+    }
+
+    func setZoomed(_ item: ImageItem?, zoomed: Bool, compareOn: Bool) {
+        guard zoomed, let item else {
+            fullResTask?.cancel()
+            fullResTask = nil
+            fullResOwner?.fullResLoading = false
+            if let prev = fullResOwner, prev.id != item?.id {
+                prev.fullResPreview = nil
+                prev.fullResBefore = nil
+                fullResSignatures[prev.id] = nil
+                fullResOwner = nil
+            } else if item == nil {
+                fullResOwner?.fullResPreview = nil
+                fullResOwner?.fullResBefore = nil
+                fullResOwner = nil
+            }
+            return
+        }
+        if let prev = fullResOwner, prev.id != item.id {
+            fullResTask?.cancel()
+            prev.fullResLoading = false
+            prev.fullResPreview = nil
+            prev.fullResBefore = nil
+            fullResSignatures[prev.id] = nil
+        }
+        fullResOwner = item
+        zoomedCompareOn = compareOn
+        scheduleFullRes(item, debounceMs: 120)
+    }
+
+    private func scheduleFullRes(_ item: ImageItem, debounceMs: Int) {
+        let sig = signature(for: item)
+        let needsAfter = item.fullResPreview == nil || fullResSignatures[item.id] != sig
+        let needsBefore = zoomedCompareOn && item.fullResBefore == nil
+        guard needsAfter || needsBefore else { return }
+        fullResTask?.cancel()
+        fullResTask = Task {
+            if debounceMs > 0 { try? await Task.sleep(for: .milliseconds(debounceMs)) }
+            guard !Task.isCancelled, fullResOwner?.id == item.id else { return }
+            await ensureDefaults(item)
+            guard !Task.isCancelled, fullResOwner?.id == item.id else { return }
+            guard await Renderer.shared.hasHigherNativeResolution(url: item.url) else { return }
+            item.fullResLoading = true
+            defer { if fullResOwner?.id == item.id { item.fullResLoading = false } }
+            if zoomedCompareOn && item.fullResBefore == nil, let d = item.defaults {
+                if let b = await Renderer.shared.preview(url: item.url, params: d, histogram: false, fullRes: true)?.image,
+                   !Task.isCancelled, fullResOwner?.id == item.id {
+                    item.fullResBefore = b
+                }
+            }
+            let latestSig = signature(for: item)
+            if item.fullResPreview == nil || fullResSignatures[item.id] != latestSig {
+                if let r = await Renderer.shared.preview(
+                    url: item.url, params: latestSig.params, histogram: false,
+                    skip: latestSig.skip, sdrProof: latestSig.sdrProof,
+                    gainMapMask: latestSig.showGainMapMask, visualizeSpots: latestSig.visualizeSpots,
+                    maskOverlayID: latestSig.maskOverlayID, fullRes: true
+                ), !Task.isCancelled, fullResOwner?.id == item.id, signature(for: item) == latestSig {
+                    item.fullResPreview = r.image
+                    fullResSignatures[item.id] = latestSig
+                }
+            }
         }
     }
 }

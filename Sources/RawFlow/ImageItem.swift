@@ -124,6 +124,9 @@ final class ImageItem: Identifiable {
     var thumbnail: NSImage?
     var preview: CGImage?
     var before: CGImage?
+    var fullResPreview: CGImage?
+    var fullResBefore: CGImage?
+    var fullResLoading = false
     var state: ProcessState = .idle
     var histogram: Histogram?
     var templates: [String: CGImage] = [:]

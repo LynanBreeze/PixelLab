@@ -170,6 +170,7 @@ struct Viewer: View {
             let targetSize = target?.preview.map { CGSize(width: $0.width, height: $0.height) }
                 ?? target?.thumbnail?.size
             viewer.switchPhoto(to: target?.id, imageSize: targetSize)
+            if target == nil { RenderService.shared.setZoomed(nil, zoomed: false, compareOn: false) }
             RenderService.shared.render(model.selectedItems.filter { $0.preview == nil })
         }
     }
@@ -214,7 +215,14 @@ struct Viewer: View {
             Spacer()
             HStack {
                 if viewer.scale > 1, model.selection.count == 1 {
-                    tag("\(Int(viewer.scale * 100))%")
+                    HStack(spacing: 5) {
+                        Text("\(Int(viewer.scale * 100))%")
+                        if item.fullResLoading {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    .font(.caption).padding(.horizontal, 8).padding(.vertical, 3)
+                    .glassEffect(.regular, in: .capsule)
                 }
                 Spacer()
                 if model.visualizeSpots {
@@ -247,21 +255,24 @@ struct PhotoLayer: View {
     let item: ImageItem
     let split: Double?   // nil = no compare
     var hdr = false
+    var preferFullRes = false
 
     var body: some View {
+        let beforeImg = preferFullRes ? (item.fullResBefore ?? item.before) : item.before
+        let afterImg = preferFullRes ? (item.fullResPreview ?? item.preview) : item.preview
         GeometryReader { geo in
             ZStack {
-                if let split, let before = item.before {
+                if let split, let before = beforeImg {
                     fit(before, hdr: false)
                         .frame(width: geo.size.width, height: geo.size.height)
-                    if let after = item.preview {
+                    if let after = afterImg {
                         fit(after, hdr: hdr)
                             .frame(width: geo.size.width, height: geo.size.height)
                             .mask(alignment: .leading) {
                                 Rectangle().frame(width: geo.size.width * min(1, max(0, split)))
                             }
                     }
-                } else if let after = item.preview {
+                } else if let after = afterImg {
                     fit(after, hdr: hdr)
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else if let t = item.thumbnail {
@@ -329,7 +340,8 @@ struct ZoomedPhoto: View {
             let f = viewer.fitted
             let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
             let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
-            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots)
+            let zoomed = viewer.scale > 1.01
+            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots, preferFullRes: zoomed)
                 .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)
@@ -337,6 +349,15 @@ struct ZoomedPhoto: View {
                 .onChange(of: item.preview.map { CGSize(width: $0.width, height: $0.height) }
                           ?? item.thumbnail?.size, initial: true) { _, s in
                     if let s, s.width > 0 { viewer.imageSize = s; viewer.clamp() }
+                }
+                .onChange(of: zoomed, initial: true) { _, isZoomed in
+                    RenderService.shared.setZoomed(item, zoomed: isZoomed, compareOn: model.compareOn)
+                }
+                .onChange(of: item.id) {
+                    RenderService.shared.setZoomed(item, zoomed: zoomed, compareOn: model.compareOn)
+                }
+                .onChange(of: model.compareOn) { _, cmp in
+                    if zoomed { RenderService.shared.setZoomed(item, zoomed: true, compareOn: cmp) }
                 }
         }
     }

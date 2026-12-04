@@ -524,6 +524,20 @@ struct HDRPipelineTests {
                    format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
         let thinSpread = max(tpx[0], max(tpx[1], tpx[2])) - min(tpx[0], min(tpx[1], tpx[2]))
         #expect(thinSpread < 0.02)
+
+        // At high resolution (e.g. 6000px full-res), morphRadius scales proportionally up to 18px
+        // so the center of a ~22px backlit purple ridge surrounded by bright sky is also cleanly defringed.
+        let hiSky = CIImage(color: CIColor(red: 2.2, green: 2.2, blue: 2.2, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 6000, height: 24))
+        let hiRidge = CIImage(color: CIColor(red: 0.34, green: 0.33, blue: 0.62, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 300, y: 0, width: 22, height: 24))
+        let hiScene = hiRidge.composited(over: hiSky).cropped(to: CGRect(x: 0, y: 0, width: 6000, height: 24))
+        let hiOut = HDRPipeline.defringe(hiScene, purple: 1.0, green: 0.0, radius: 0.5, purpleHue: (225, 350))
+        var mpx = [Float](repeating: 0, count: 4)
+        ctx.render(hiOut, toBitmap: &mpx, rowBytes: 16, bounds: CGRect(x: 311, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let hiSpread = max(mpx[0], max(mpx[1], mpx[2])) - min(mpx[0], min(mpx[1], mpx[2]))
+        #expect(hiSpread < 0.05)
     }
 
     @MainActor
@@ -1106,5 +1120,58 @@ struct HDRPipelineTests {
         let decoded = try JSONDecoder().decode(Params.self, from: JSONEncoder().encode(p))
         #expect(abs(decoded.texture - 0.35) < 1e-6)
         #expect(abs(decoded.clarity - (-0.25)) < 1e-6)
+    }
+
+    @MainActor
+    @Test("Zoomed preview loads full-resolution after/before images and releases previous photo cache")
+    func zoomedFullResPreviewLoading() async throws {
+        func makeTempJPEG(width: Int, height: Int) throws -> URL {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("pixellab-fullres-\(UUID().uuidString).jpg")
+            let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+            let ctx = try #require(CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: p3,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.setFillColor(red: 0.35, green: 0.55, blue: 0.75, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let cg = try #require(ctx.makeImage())
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, cg, nil)
+            #expect(CGImageDestinationFinalize(dest))
+            return url
+        }
+
+        let hiURL = try makeTempJPEG(width: 2800, height: 1600)
+        let loURL = try makeTempJPEG(width: 1200, height: 800)
+        defer {
+            try? FileManager.default.removeItem(at: hiURL)
+            try? FileManager.default.removeItem(at: loURL)
+        }
+
+        let r = Renderer.shared
+        #expect(await r.hasHigherNativeResolution(url: hiURL) == true)
+        #expect(await r.hasHigherNativeResolution(url: loURL) == false)
+
+        let defaults = try #require(await r.defaults(for: hiURL))
+        let std = try #require(await r.preview(url: hiURL, params: defaults, histogram: false, fullRes: false))
+        let full = try #require(await r.preview(url: hiURL, params: defaults, histogram: false, fullRes: true))
+        #expect(std.image.width == Int(Renderer.previewLongEdge))
+        #expect(full.image.width == 2800)
+        #expect(full.image.height == 1600)
+
+        let itemA = ImageItem(url: hiURL)
+        let itemB = ImageItem(url: loURL)
+        RenderService.shared.setZoomed(itemA, zoomed: true, compareOn: true)
+        for _ in 0..<40 where itemA.fullResPreview == nil || itemA.fullResBefore == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(itemA.fullResPreview?.width == 2800)
+        #expect(itemA.fullResBefore?.width == 2800)
+
+        RenderService.shared.setZoomed(itemB, zoomed: true, compareOn: false)
+        #expect(itemA.fullResPreview == nil)
+        #expect(itemA.fullResBefore == nil)
+        RenderService.shared.setZoomed(nil, zoomed: false, compareOn: false)
     }
 }

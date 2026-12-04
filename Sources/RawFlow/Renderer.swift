@@ -41,6 +41,7 @@ actor Renderer {
     private var filters: [URL: CIRAWFilter] = [:]
     private var order: [URL] = []
     private let maxCached = 10
+    private var fullResCache: (url: URL, filter: CIRAWFilter)?
 
     func defaults(for url: URL) -> Params? {
         guard let f = CIRAWFilter(imageURL: url) else { return nil }
@@ -72,6 +73,22 @@ actor Renderer {
         return f
     }
 
+    private func fullResFilter(_ url: URL) -> CIRAWFilter? {
+        if let c = fullResCache, c.url == url { return c.filter }
+        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        f.scaleFactor = 1
+        fullResCache = (url, f)
+        return f
+    }
+
+    /// True when the source RAW has more pixels than `previewLongEdge`, so a 1:1
+    /// full-resolution render provides sharper detail than the standard preview.
+    func hasHigherNativeResolution(url: URL) -> Bool {
+        guard let f = previewFilter(url) else { return false }
+        let long = max(f.nativeSize.width, f.nativeSize.height)
+        return long > Self.previewLongEdge + 1
+    }
+
     /// Produces the SDR base `CIImage` for SDR soft-proofing, Gain Map extraction, and SDR export.
     /// Always decodes/grades with `hdr = false` (skipping ProRAW EDR and standard-RAW HDR highlight expansion)
     /// so SDR soft-proof, Gain Map SDR base, and HDR-off preview are bit-for-bit identical.
@@ -93,8 +110,8 @@ actor Renderer {
 
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
-                 maskOverlayID: UUID? = nil) -> Rendered? {
-        guard let f = previewFilter(url) else { return nil }
+                 maskOverlayID: UUID? = nil, fullRes: Bool = false) -> Rendered? {
+        guard let f = fullRes ? fullResFilter(url) : previewFilter(url) else { return nil }
         let maskKey = maskCacheKey(url: url, params: params)
         let overlayMask = maskOverlayID.flatMap { id in params.masks.first { $0.id == id } }
         if visualizeSpots {

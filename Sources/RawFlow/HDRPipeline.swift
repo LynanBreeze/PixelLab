@@ -60,9 +60,9 @@ enum HDRPipeline {
         let resScale = max(1.0, longEdge / 2000.0)
         // High-pass dark-edge detector (localAvg - cL > 0): strictly zero on open sky
         // (eliminating outer watermark rings) while catching even 1-2px wispy backlit twigs.
-        let morphRadius = Float(max(2.0, min(9.0, (1.5 + min(1.0, max(0.0, radius)) * 5.5) * resScale)))
+        let morphRadius = Float(max(2.0, min(18.0, (1.5 + min(1.0, max(0.0, radius)) * 5.5) * resScale)))
         let avgSigma = Double(max(2.0, morphRadius * 0.85))
-        let sampleRadius = max(2, min(8, Int((morphRadius * 0.8).rounded())))
+        let sampleRadius = max(2, min(12, Int((morphRadius * 0.8).rounded())))
         let pLo = min(purpleHue.0, purpleHue.1), pHi = max(purpleHue.0, purpleHue.1)
         let gLo = min(greenHue.0, greenHue.1), gHi = max(greenHue.0, greenHue.1)
 

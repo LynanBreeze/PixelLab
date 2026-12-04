@@ -94,8 +94,9 @@ struct FullScreenPreviewView: View {
                     let f = viewer.fitted
                     let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
                     let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
+                    let zoomed = viewer.scale > 1.01
                     ZStack {
-                        PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof)
+                        PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof, preferFullRes: zoomed)
                             .frame(width: size.width, height: size.height)
                             .position(x: viewer.frame.midX + viewer.offset.width,
                                       y: viewer.frame.midY + viewer.offset.height)
@@ -113,6 +114,16 @@ struct FullScreenPreviewView: View {
                         ?? item.thumbnail?.size
                     viewer.switchPhoto(to: item.id, imageSize: targetSize)
                     if item.preview == nil { RenderService.shared.render([item]) }
+                    RenderService.shared.setZoomed(item, zoomed: viewer.scale > 1.01, compareOn: model.compareOn)
+                }
+                .onChange(of: viewer.scale > 1.01, initial: true) { _, isZoomed in
+                    RenderService.shared.setZoomed(item, zoomed: isZoomed, compareOn: model.compareOn)
+                }
+                .onChange(of: model.compareOn) { _, cmp in
+                    if viewer.scale > 1.01 { RenderService.shared.setZoomed(item, zoomed: true, compareOn: cmp) }
+                }
+                .onDisappear {
+                    RenderService.shared.setZoomed(nil, zoomed: false, compareOn: false)
                 }
                 .onChange(of: item.preview.map { CGSize(width: $0.width, height: $0.height) }
                           ?? item.thumbnail?.size, initial: true) { _, s in
@@ -173,9 +184,14 @@ struct FullScreenPreviewView: View {
                     Circle().fill(item.label.color).frame(width: 8, height: 8)
                 }
                 if viewer.scale > 1.01 {
-                    Text("\(Int(viewer.scale * 100))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text("\(Int(viewer.scale * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if item.fullResLoading {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
                 }
                 if item.params.hdr {
                     Text(model.sdrProof
