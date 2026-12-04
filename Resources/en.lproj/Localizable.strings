@@ -442,3 +442,11 @@
 "删除 LUT" = "Delete LUT";
 "点击关闭 · ↔ 拖动调节 LUT 强度 · 右键删除" = "Click to turn off · ↔ Drag to adjust LUT strength · Right-click to delete";
 "点击应用此 LUT · 右键删除" = "Click to apply LUT · Right-click to delete";
+"画线拉直" = "Line Straighten";
+"退出画线拉直" = "Exit Line Straighten";
+"在照片上点击或拖动两个点，按连线定义水平线或竖直线并自动拉直" = "Click or drag two points on the photo to define a horizontal or vertical line and straighten";
+"在照片上点击或拖动两个点，自动按水平线或竖直线拉直（按 Esc 退出）。" = "Click or drag two points on the photo to straighten along a horizontal or vertical line (press Esc to exit).";
+"点击或拖动两个点以定义水平 / 竖直线" = "Click or drag two points to define a horizontal / vertical line";
+"点击第二个点完成拉直" = "Click second point to straighten";
+"水平" = "Horizontal";
+"竖直" = "Vertical";

@@ -1736,4 +1736,56 @@ struct HDRPipelineTests {
             #expect(abs(got.meanSat - ref.meanSat) < 0.04)
         }
     }
+
+    @Test("StraightenLine computes horizontal and vertical straighten angles with clamping")
+    func straightenLineAngleComputation() throws {
+        // Horizontal line sloping down-right (+10°): requires +10° CCW CoreImage rotation
+        let dxH = 100.0 * cos(10.0 * .pi / 180.0)
+        let dyH = 100.0 * sin(10.0 * .pi / 180.0)
+        let h1 = try #require(StraightenLine.compute(from: CGPoint(x: 0, y: 0), to: CGPoint(x: dxH, y: dyH)))
+        #expect(h1.result.axis == .horizontal)
+        #expect(abs(h1.result.deltaDegrees - 10.0) < 1e-6)
+        #expect(abs(h1.newAngle - 10.0) < 1e-6)
+
+        // Same line drawn right-to-left gives identical result
+        let h1Rev = try #require(StraightenLine.compute(from: CGPoint(x: dxH, y: dyH), to: CGPoint(x: 0, y: 0)))
+        #expect(h1Rev.result.axis == .horizontal)
+        #expect(abs(h1Rev.result.deltaDegrees - 10.0) < 1e-6)
+
+        // Horizontal line sloping up-right (-5°): requires -5° CW rotation
+        let h2 = try #require(StraightenLine.compute(
+            from: CGPoint(x: 0, y: 0),
+            to: CGPoint(x: 100.0 * cos(5.0 * .pi / 180.0), y: -100.0 * sin(5.0 * .pi / 180.0)),
+            currentAngle: 2.0
+        ))
+        #expect(h2.result.axis == .horizontal)
+        #expect(abs(h2.result.deltaDegrees + 5.0) < 1e-6)
+        #expect(abs(h2.newAngle - (-3.0)) < 1e-6)
+
+        // Vertical line leaning right at bottom (+7°): requires -7° CW rotation
+        let dxV = 100.0 * sin(7.0 * .pi / 180.0)
+        let dyV = 100.0 * cos(7.0 * .pi / 180.0)
+        let v1 = try #require(StraightenLine.compute(from: CGPoint(x: 0, y: 0), to: CGPoint(x: dxV, y: dyV)))
+        #expect(v1.result.axis == .vertical)
+        #expect(abs(v1.result.deltaDegrees + 7.0) < 1e-6)
+        #expect(abs(v1.newAngle + 7.0) < 1e-6)
+
+        // Same vertical line drawn bottom-to-top gives identical result
+        let v1Rev = try #require(StraightenLine.compute(from: CGPoint(x: dxV, y: dyV), to: CGPoint(x: 0, y: 0)))
+        #expect(v1Rev.result.axis == .vertical)
+        #expect(abs(v1Rev.result.deltaDegrees + 7.0) < 1e-6)
+
+        // Vertical line leaning left at bottom (-4°) with cumulative clamping
+        let v2 = try #require(StraightenLine.compute(
+            from: CGPoint(x: 0, y: 0),
+            to: CGPoint(x: -100.0 * sin(4.0 * .pi / 180.0), y: 100.0 * cos(4.0 * .pi / 180.0)),
+            currentAngle: 13.0
+        ))
+        #expect(v2.result.axis == .vertical)
+        #expect(abs(v2.result.deltaDegrees - 4.0) < 1e-6)
+        #expect(abs(v2.newAngle - 15.0) < 1e-6)
+
+        // Tiny drag rejected
+        #expect(StraightenLine.compute(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 12, y: 11)) == nil)
+    }
 }

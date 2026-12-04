@@ -21,6 +21,7 @@ struct ContentView: View {
             layout
             CropOverlay()
             PerspectiveOverlay()
+            StraightenOverlay()
             DropperOverlay()
             MaskOverlay()
             HealOverlay()

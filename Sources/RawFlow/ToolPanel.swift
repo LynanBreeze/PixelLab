@@ -365,6 +365,19 @@ struct TransformControls: View {
                 }
                 .help(L("水平翻转"))
                 Spacer()
+                if model.transformTool == .straightenLine {
+                    Button { withAnimation(.smooth) { model.transformTool = .crop } } label: {
+                        Label(L("取消"), systemImage: "xmark")
+                    }
+                    .buttonStyle(.glassProminent)
+                    .help(L("退出画线拉直"))
+                } else {
+                    Button { withAnimation(.smooth) { model.transformTool = .straightenLine } } label: {
+                        Label(L("画线拉直"), systemImage: "ruler")
+                    }
+                    .disabled(model.selection.count != 1)
+                    .help(L("在照片上点击或拖动两个点，按连线定义水平线或竖直线并自动拉直"))
+                }
                 Button { Task { await autoLevel() } } label: {
                     if detecting { ProgressView().controlSize(.small) } else { Label(L("自动水平"), systemImage: "level") }
                 }
@@ -372,6 +385,11 @@ struct TransformControls: View {
                 .help(L("识别地平线并自动拉直"))
             }
             .buttonStyle(.glass)
+            if model.transformTool == .straightenLine {
+                Text(L("在照片上点击或拖动两个点，自动按水平线或竖直线拉直（按 Esc 退出）。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
             SliderRow(L("拉直"), \.straighten, -15...15, unit: "°", fmt: "%+.1f")
 

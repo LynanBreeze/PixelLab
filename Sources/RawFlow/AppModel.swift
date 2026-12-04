@@ -43,12 +43,13 @@ final class AppModel {
         didSet { UserDefaults.standard.set(libraryCollapsed, forKey: "libraryCollapsed") }
     }
 
-    enum TransformTool { case crop, perspective }
+    enum TransformTool { case crop, perspective, straightenLine }
     var transformTool: TransformTool = .crop
     var transformEditing: Bool { tab == .transform && !panelCollapsed && selection.count == 1 }
     /// Crop handles are shown on the photo while the transform panel is open.
     var cropEditing: Bool { transformEditing && transformTool == .crop }
     var perspectiveEditing: Bool { transformEditing && transformTool == .perspective }
+    var straightenLineEditing: Bool { transformEditing && transformTool == .straightenLine }
     /// Heal/dust-removal brush overlay is active while the heal panel is open on a single photo.
     var healEditing: Bool { tab == .heal && !panelCollapsed && selection.count == 1 }
     var healMode: HealMode = .heal
@@ -71,7 +72,7 @@ final class AppModel {
         return primarySelection?.params.masks.first { $0.id == id }
     }
     var renderSkip: RenderSkip {
-        perspectiveEditing ? [.crop, .straighten] : cropEditing ? [.crop] : []
+        perspectiveEditing ? [.crop, .straighten] : (cropEditing || straightenLineEditing) ? [.crop] : []
     }
 
     /// Eyedropper mode; nil = off.
@@ -690,6 +691,8 @@ final class AppModel {
                 switch e.keyCode {
                 case 53 where self.fullScreenPreview:   // Esc
                     self.setFullScreenPreview(false); return nil
+                case 53 where self.straightenLineEditing: // Esc
+                    self.transformTool = .crop; return nil
                 case 49 where !self.visibleImages.isEmpty: // Space
                     self.toggleFullScreenPreview(); return nil
                 case 126 where !self.visibleImages.isEmpty: // ↑
