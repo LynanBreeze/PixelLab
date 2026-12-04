@@ -79,6 +79,9 @@ struct StraightenOverlay: View {
                 if let a = anchorA {
                     lineView(from: a, to: activeEnd, calc: previewCalc?.result, photo: photo)
                 }
+                if let pt = activeEnd, let cg = item.preview {
+                    loupeView(cg: cg, item: item, at: pt, photo: photo, calc: previewCalc?.result)
+                }
                 hudBadge(photo: photo, calc: previewCalc?.result, hasAnchor: anchorA != nil)
             }
             .onDisappear {
@@ -173,6 +176,68 @@ struct StraightenOverlay: View {
             .shadow(color: .black.opacity(0.45), radius: 2)
             .position(pt)
             .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func loupeView(cg: CGImage, item: ImageItem, at pt: CGPoint,
+                           photo: CGRect, calc: StraightenLine.Result?) -> some View {
+        let diameter: CGFloat = 128
+        let zoom: CGFloat = 4.0
+        let liveAngle = item.previewSkip.contains(.straighten) ? item.params.straighten : 0
+        let liveScale: CGFloat = {
+            guard abs(liveAngle) > 0.001, photo.width > 0, photo.height > 0 else { return 1 }
+            let a = abs(liveAngle) * .pi / 180
+            let c = cos(a), s = sin(a)
+            return max((photo.width * c + photo.height * s) / photo.width,
+                       (photo.width * s + photo.height * c) / photo.height)
+        }()
+        let dx = pt.x - photo.midX
+        let dy = pt.y - photo.midY
+
+        // Offset loupe diagonally away from the cursor; flip inside viewer.frame near edges.
+        let gap: CGFloat = 86
+        let preferRight = pt.x + gap + diameter / 2 <= viewer.frame.maxX
+        let preferUp = pt.y - gap - diameter / 2 >= viewer.frame.minY
+        let lx = preferRight ? pt.x + gap : pt.x - gap
+        let ly = preferUp ? pt.y - gap : pt.y + gap
+
+        let accent: Color = {
+            guard let calc else { return .white }
+            return calc.axis == .vertical ? Color(red: 1, green: 0.8, blue: 0.2) : Color(red: 0.3, green: 0.85, blue: 1)
+        }()
+
+        ZStack {
+            Image(decorative: cg, scale: 1)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: photo.width, height: photo.height)
+                .scaleEffect(liveScale)
+                .rotationEffect(.degrees(-liveAngle))
+                .offset(x: -dx, y: -dy)
+                .scaleEffect(zoom)
+
+            // Fine precision crosshair with open center dot
+            Path { p in
+                let m = diameter / 2, g: CGFloat = 5
+                p.move(to: CGPoint(x: 0, y: m)); p.addLine(to: CGPoint(x: m - g, y: m))
+                p.move(to: CGPoint(x: m + g, y: m)); p.addLine(to: CGPoint(x: diameter, y: m))
+                p.move(to: CGPoint(x: m, y: 0)); p.addLine(to: CGPoint(x: m, y: m - g))
+                p.move(to: CGPoint(x: m, y: m + g)); p.addLine(to: CGPoint(x: m, y: diameter))
+            }
+            .stroke(accent.opacity(0.85), lineWidth: 1)
+            .shadow(color: .black.opacity(0.8), radius: 1)
+
+            Circle().fill(accent).frame(width: 3, height: 3)
+                .shadow(color: .black.opacity(0.85), radius: 1)
+        }
+        .frame(width: diameter, height: diameter)
+        .background(Color(white: 0.1))
+        .clipShape(Circle())
+        .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 2))
+        .overlay(Circle().stroke(.black.opacity(0.55), lineWidth: 0.75).padding(-1))
+        .shadow(color: .black.opacity(0.55), radius: 8, y: 3)
+        .position(x: lx, y: ly)
+        .allowsHitTesting(false)
     }
 
     private func hudBadge(photo: CGRect, calc: StraightenLine.Result?, hasAnchor: Bool) -> some View {

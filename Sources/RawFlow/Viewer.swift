@@ -357,6 +357,19 @@ struct ZoomedPhoto: View {
                            (size.width * s + size.height * c) / size.height)
             }()
             let showRotatedOverflow = previewSkipsStraighten && (model.cropEditing || model.straightenLineEditing)
+            let maskRect: CGRect? = {
+                if showRotatedOverflow {
+                    return viewer.frame
+                }
+                if item.previewSkip.contains(.crop) || abs(liveStraighten) > 0.001 {
+                    let c = item.previewSkip.contains(.crop) ? item.params.crop : CGRect(x: 0, y: 0, width: 1, height: 1)
+                    let px = viewer.frame.midX + viewer.offset.width - size.width / 2
+                    let py = viewer.frame.midY + viewer.offset.height - size.height / 2
+                    return CGRect(x: px + c.minX * size.width, y: py + c.minY * size.height,
+                                  width: c.width * size.width, height: c.height * size.height)
+                }
+                return nil
+            }()
             PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots, preferFullRes: zoomed)
                 .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
@@ -364,13 +377,10 @@ struct ZoomedPhoto: View {
                 .rotationEffect(.degrees(-liveStraighten))
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)
                 .mask {
-                    if showRotatedOverflow {
-                        Rectangle()
-                            .frame(width: viewer.frame.width, height: viewer.frame.height)
-                            .position(x: viewer.frame.midX, y: viewer.frame.midY)
-                    } else {
-                        Rectangle()
-                    }
+                    Rectangle()
+                        .frame(width: maskRect?.width ?? 100_000, height: maskRect?.height ?? 100_000)
+                        .position(x: maskRect?.midX ?? viewer.frame.midX, y: maskRect?.midY ?? viewer.frame.midY)
+                        .transaction { $0.animation = nil }
                 }
                 .allowsHitTesting(false)
                 .onChange(of: item.preview.map { CGSize(width: $0.width, height: $0.height) }
