@@ -315,9 +315,10 @@ final class CameraLookMatcher: @unchecked Sendable {
     private var cache: [URL: CameraLookLUT] = [:]
     private var unavailable: Set<URL> = []
 
-    /// True if the file contains an embedded JPEG preview distinct from decoding the full image.
+    /// True if the RAW file contains an embedded JPEG preview distinct from decoding the full image.
     static func hasEmbeddedPreview(_ url: URL) -> Bool {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        guard AppModel.isRAW(url),
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -344,7 +345,8 @@ final class CameraLookMatcher: @unchecked Sendable {
     }
 
     private func computeLUT(for url: URL, context ctx: CIContext) -> CameraLookLUT? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard AppModel.isRAW(url),
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let thumbOpts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
             kCGImageSourceCreateThumbnailWithTransform: true,

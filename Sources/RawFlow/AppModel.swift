@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import UniformTypeIdentifiers
 
 struct ChatTarget: Identifiable, Hashable {
     let id: UUID
@@ -281,31 +282,60 @@ final class AppModel {
         UserDefaults.standard.set(list, forKey: "library.folders")
     }
 
+    nonisolated static let rawExtensions: Set<String> = ["arw", "raw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2"]
+    nonisolated static let rasterExtensions: Set<String> = ["jpg", "jpeg", "heic", "heif", "png", "avif", "tif", "tiff", "webp", "exr"]
+    nonisolated static let supportedExtensions: Set<String> = rawExtensions.union(rasterExtensions)
+
+    nonisolated static func isRAW(_ url: URL) -> Bool {
+        rawExtensions.contains(url.pathExtension.lowercased())
+    }
+
     func chooseFolder() {
         let p = NSOpenPanel()
-        p.canChooseFiles = false; p.canChooseDirectories = true
+        p.canChooseFiles = true; p.canChooseDirectories = true
         p.allowsMultipleSelection = true
+        p.allowedContentTypes = [.folder, .image, .rawImage]
+            + Self.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
         p.prompt = L("导入")
-        if p.runModal() == .OK { p.urls.forEach { importFolder($0) } }
+        if p.runModal() == .OK { importURLs(p.urls) }
+    }
+
+    func importURLs(_ urls: [URL], remember: Bool = true) {
+        var files: [URL] = []
+        for u in urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue {
+                importFolder(u, remember: remember)
+            } else if Self.supportedExtensions.contains(u.pathExtension.lowercased()) {
+                files.append(u)
+            }
+        }
+        guard !files.isEmpty else { return }
+        addImageFiles(files.sorted { $0.lastPathComponent < $1.lastPathComponent })
     }
 
     func importFolder(_ folder: URL, remember: Bool = true) {
         if remember { rememberFolder(folder) }
-        let exts: Set<String> = ["arw", "raw", "cr2", "cr3", "nef", "dng", "raf", "orf", "rw2"]
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?
-            .filter { exts.contains($0.pathExtension.lowercased()) }
+            .filter { Self.supportedExtensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+        addImageFiles(files)
+    }
+
+    private func addImageFiles(_ files: [URL]) {
         var added: [ImageItem] = []
         for f in files where !images.contains(where: { $0.url == f }) {
             let item = ImageItem(url: f)
             images.append(item)
             added.append(item)
         }
-        Task.detached(priority: .utility) {
-            for item in added {
-                let m = RatingStore.read(item.url)
-                let info = PhotoInfo.read(item.url)
-                await MainActor.run { item.rating = m.rating; item.flag = m.flag; item.label = m.label; item.info = info }
+        if !added.isEmpty {
+            Task.detached(priority: .utility) {
+                for item in added {
+                    let m = RatingStore.read(item.url)
+                    let info = PhotoInfo.read(item.url)
+                    await MainActor.run { item.rating = m.rating; item.flag = m.flag; item.label = m.label; item.info = info }
+                }
             }
         }
         if selection.isEmpty, let first = images.first { selection = [first.id] }

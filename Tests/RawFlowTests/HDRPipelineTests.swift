@@ -1577,4 +1577,80 @@ struct HDRPipelineTests {
         let healedCG = ctx.createCGImage(healed, from: bigRect, format: .RGBAh, colorSpace: HDRPipeline.workingSpace)
         #expect(healedCG?.width == 4000 && healedCG?.height == 3000)
     }
+
+    @MainActor
+    @Test("Non-RAW formats (JPG, PNG, HEIC, AVIF) import, decode, grade, preview, and export cleanly")
+    func nonRawFormatSupport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PixelLabRaster-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let w = 256, h = 192
+        guard let cgCtx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: p3, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { Issue.record("CGContext failed"); return }
+        cgCtx.setFillColor(CGColor(colorSpace: p3, components: [0.45, 0.45, 0.45, 1.0])!)
+        cgCtx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        cgCtx.setFillColor(CGColor(colorSpace: p3, components: [0.85, 0.85, 0.85, 1.0])!)
+        cgCtx.fill(CGRect(x: 64, y: 48, width: 128, height: 96))
+        let baseCG = try #require(cgCtx.makeImage())
+
+        let formats: [(ext: String, uti: String)] = [
+            ("jpg", "public.jpeg"),
+            ("png", "public.png"),
+            ("heic", "public.heic"),
+            ("avif", "public.avif"),
+        ]
+        var urls: [URL] = []
+        for fmt in formats {
+            let u = root.appendingPathComponent("sample.\(fmt.ext)")
+            if let dest = CGImageDestinationCreateWithURL(u as CFURL, fmt.uti as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, baseCG, nil)
+                if CGImageDestinationFinalize(dest) {
+                    urls.append(u)
+                }
+            }
+        }
+        #expect(urls.count >= 3) // jpg, png, heic always writable; avif if encoder present
+
+        let model = AppModel()
+        model.importFolder(root, remember: false)
+        #expect(model.images.count == urls.count)
+
+        let r = Renderer.shared
+        for u in urls {
+            #expect(AppModel.isRAW(u) == false)
+            #expect(CameraLookMatcher.hasEmbeddedPreview(u) == false)
+            var p = try #require(await r.defaults(for: u))
+            let basePrev = try #require(await r.preview(url: u, params: p, histogram: true))
+            #expect(basePrev.image.width == w && basePrev.image.height == h)
+            let baseLuma = avgLuma(basePrev.image)
+
+            p.exposure = 1.0
+            let brightPrev = try #require(await r.preview(url: u, params: p, histogram: false))
+            #expect(avgLuma(brightPrev.image) > baseLuma + 0.12)
+
+            p.exposure = 0.0
+            p.temperature = 8500
+            let warmPrev = try #require(await r.preview(url: u, params: p, histogram: false))
+            #expect(warmPrev.image.width == w)
+
+            let thumb = await r.thumbnail(url: u, params: p)
+            #expect(thumb != nil)
+        }
+
+        let exportDir = root.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let firstURL = try #require(urls.first)
+        var expParams = try #require(await r.defaults(for: firstURL))
+        expParams.exposure = 0.4
+        expParams.hdr = true
+        let exported = await r.export(
+            url: firstURL, params: expParams, folder: exportDir,
+            options: ExportOptions(format: .jpeg, quality: 0.9, size: .original, colorSpace: .p3, hdrMode: .gainMap, keepMetadata: false)
+        )
+        #expect(exported != nil)
+    }
 }

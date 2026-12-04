@@ -39,24 +39,74 @@ actor Renderer {
         .workingFormat: CIFormat.RGBAh,
         .cacheIntermediates: false,
     ])
+    private struct RasterSource {
+        let sdr: CIImage
+        let hdr: CIImage?
+        let nativeSize: CGSize
+        let hasNativeHDR: Bool
+    }
+
+    private enum DecodeSource {
+        case raw(CIRAWFilter)
+        case raster(RasterSource)
+
+        var isLocalToneMapSupported: Bool {
+            switch self {
+            case .raw(let f): f.isLocalToneMapSupported
+            case .raster: false
+            }
+        }
+
+        var skipLumaHDRBoost: Bool {
+            switch self {
+            case .raw(let f): f.isLocalToneMapSupported
+            case .raster(let r): r.hasNativeHDR
+            }
+        }
+
+        var nativeSize: CGSize {
+            switch self {
+            case .raw(let f): f.nativeSize
+            case .raster(let r): r.nativeSize
+            }
+        }
+    }
+
     private var filters: [URL: CIRAWFilter] = [:]
     private var order: [URL] = []
+    private var rasterCache: [URL: RasterSource] = [:]
+    private var rasterOrder: [URL] = []
     private let maxCached = 10
     private var fullResCache: (url: URL, filter: CIRAWFilter)?
+    private var fullResRasterCache: (url: URL, raster: RasterSource)?
 
     func defaults(for url: URL) -> Params? {
-        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        if AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) {
+            var p = Params()
+            p.temperature = Double(f.neutralTemperature)
+            p.tint = Double(f.neutralTint)
+            p.contrast = 0
+            p.boost = Double(f.boostAmount)
+            p.sharpness = 0   // no sharpening unless the user asks for it
+            p.detail = f.isDetailSupported ? Double(f.detailAmount) : 0.5
+            p.luminanceNR = Double(f.luminanceNoiseReductionAmount)
+            p.colorNR = Double(f.colorNoiseReductionAmount)
+            p.moire = Double(f.moireReductionAmount)
+            p.lensCorrection = f.isLensCorrectionEnabled || (LensfunDB.shared.match(url: url) != nil)
+            return p
+        }
+        guard CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) != nil else { return nil }
         var p = Params()
-        p.temperature = Double(f.neutralTemperature)
-        p.tint = Double(f.neutralTint)
+        p.temperature = 6500
+        p.tint = 0
         p.contrast = 0
-        p.boost = Double(f.boostAmount)
-        p.sharpness = 0   // no sharpening unless the user asks for it
-        p.detail = f.isDetailSupported ? Double(f.detailAmount) : 0.5
-        p.luminanceNR = Double(f.luminanceNoiseReductionAmount)
-        p.colorNR = Double(f.colorNoiseReductionAmount)
-        p.moire = Double(f.moireReductionAmount)
-        p.lensCorrection = f.isLensCorrectionEnabled || (LensfunDB.shared.match(url: url) != nil)
+        p.boost = 1
+        p.sharpness = 0
+        p.detail = 0.5
+        p.luminanceNR = 0
+        p.colorNR = 0
+        p.moire = 0
+        p.lensCorrection = (LensfunDB.shared.match(url: url) != nil)
         return p
     }
 
@@ -86,11 +136,52 @@ actor Renderer {
         return f
     }
 
-    /// True when the source RAW has more pixels than `previewLongEdge`, so a 1:1
+    private func decodeRaster(_ url: URL, maxLongEdge: CGFloat?) -> RasterSource? {
+        guard var sdr = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else { return nil }
+        let nativeSize = sdr.extent.size
+        sdr = sdr.transformed(by: CGAffineTransform(translationX: -sdr.extent.minX, y: -sdr.extent.minY))
+        var hdr: CIImage? = nil
+        var hasNativeHDR = false
+        if var expanded = CIImage(contentsOf: url, options: [.applyOrientationProperty: true, .expandToHDR: true]) {
+            expanded = expanded.transformed(by: CGAffineTransform(translationX: -expanded.extent.minX, y: -expanded.extent.minY))
+            if Self.estimateHeadroomEV(expanded, ctx: ctx) > 0.08 {
+                hasNativeHDR = true
+                hdr = expanded
+            }
+        }
+        if let maxLongEdge {
+            sdr = Self.lanczosDownscale(sdr, maxLongEdge: maxLongEdge)
+            if let h = hdr { hdr = Self.lanczosDownscale(h, maxLongEdge: maxLongEdge) }
+        }
+        return RasterSource(sdr: sdr, hdr: hdr, nativeSize: nativeSize, hasNativeHDR: hasNativeHDR)
+    }
+
+    private func previewSource(_ url: URL) -> DecodeSource? {
+        if AppModel.isRAW(url), let f = previewFilter(url) { return .raw(f) }
+        if let r = rasterCache[url] {
+            rasterOrder.removeAll { $0 == url }; rasterOrder.append(url)
+            return .raster(r)
+        }
+        guard let r = decodeRaster(url, maxLongEdge: Self.previewLongEdge) else { return nil }
+        rasterCache[url] = r
+        rasterOrder.append(url)
+        if rasterOrder.count > maxCached { rasterCache[rasterOrder.removeFirst()] = nil }
+        return .raster(r)
+    }
+
+    private func fullResSource(_ url: URL) -> DecodeSource? {
+        if AppModel.isRAW(url), let f = fullResFilter(url) { return .raw(f) }
+        if let c = fullResRasterCache, c.url == url { return .raster(c.raster) }
+        guard let r = decodeRaster(url, maxLongEdge: nil) else { return nil }
+        fullResRasterCache = (url, r)
+        return .raster(r)
+    }
+
+    /// True when the source image has more pixels than `previewLongEdge`, so a 1:1
     /// full-resolution render provides sharper detail than the standard preview.
     func hasHigherNativeResolution(url: URL) -> Bool {
-        guard let f = previewFilter(url) else { return false }
-        let long = max(f.nativeSize.width, f.nativeSize.height)
+        guard let src = previewSource(url) else { return false }
+        let long = max(src.nativeSize.width, src.nativeSize.height)
         return long > Self.previewLongEdge + 1
     }
 
@@ -101,12 +192,12 @@ actor Renderer {
         "\(url.path)|\(p.quarterTurns)|\(p.flipH)|\(p.crop.origin.x),\(p.crop.origin.y),\(p.crop.size.width),\(p.crop.size.height)"
     }
 
-    private func sdrBaseImage(for f: CIRAWFilter, url: URL, params: Params, hdrImg: CIImage,
+    private func sdrBaseImage(for src: DecodeSource, url: URL, params: Params, hdrImg: CIImage,
                               cacheKeyPrefix: String = "", skip: RenderSkip = []) -> CIImage {
         if params.hdr {
             var sdrParams = params
             sdrParams.hdr = false
-            if let sdrRaw = build(f, sdrParams, url: url, cacheKeyPrefix: cacheKeyPrefix, skip: skip) {
+            if let sdrRaw = build(src, sdrParams, url: url, cacheKeyPrefix: cacheKeyPrefix, skip: skip) {
                 return HDRPipeline.toneMapToSDR(sdrRaw, ctx: ctx)
             }
         }
@@ -116,7 +207,7 @@ actor Renderer {
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
                  maskOverlayID: UUID? = nil, fullRes: Bool = false) -> Rendered? {
-        guard let f = fullRes ? fullResFilter(url) : previewFilter(url) else { return nil }
+        guard let f = fullRes ? fullResSource(url) : previewSource(url) else { return nil }
         let maskKey = maskCacheKey(url: url, params: params)
         let overlayMask = maskOverlayID.flatMap { id in params.masks.first { $0.id == id } }
         if visualizeSpots {
@@ -227,7 +318,7 @@ actor Renderer {
     /// Small previews of every look on this image: its own edits with the
     /// current look swapped for each template, rendered through the normal graph.
     func templates(url: URL, params: Params) -> Templates {
-        guard let f = previewFilter(url) else { return Templates(images: [:]) }
+        guard let f = previewSource(url) else { return Templates(images: [:]) }
         let cs = CGColorSpace(name: CGColorSpace.displayP3)
         var out: [String: CGImage] = [:]
         for s in Look.menu {
@@ -329,14 +420,20 @@ actor Renderer {
 
     func export(url: URL, params: Params, folder: URL, options o: ExportOptions) -> URL? {
         let maskKey = maskCacheKey(url: url, params: params)
-        guard let f = CIRAWFilter(imageURL: url) else { return nil }
-        if o.size != .original && params.guides.isEmpty {
-            let nativeLong = max(f.nativeSize.width, f.nativeSize.height, 1)
-            let cropMin = max(0.05, min(params.crop.width, params.crop.height))
-            let rotMargin: CGFloat = params.straighten != 0 ? 1.2 : 1.0
-            let neededLong = CGFloat(o.size.rawValue) / cropMin * rotMargin * 1.15
-            let rawScale = min(1.0, neededLong / nativeLong)
-            if rawScale < 0.98 { f.scaleFactor = Float(rawScale) }
+        let f: DecodeSource
+        if AppModel.isRAW(url), let rawF = CIRAWFilter(imageURL: url) {
+            if o.size != .original && params.guides.isEmpty {
+                let nativeLong = max(rawF.nativeSize.width, rawF.nativeSize.height, 1)
+                let cropMin = max(0.05, min(params.crop.width, params.crop.height))
+                let rotMargin: CGFloat = params.straighten != 0 ? 1.2 : 1.0
+                let neededLong = CGFloat(o.size.rawValue) / cropMin * rotMargin * 1.15
+                let rawScale = min(1.0, neededLong / nativeLong)
+                if rawScale < 0.98 { rawF.scaleFactor = Float(rawScale) }
+            }
+            f = .raw(rawF)
+        } else {
+            guard let raster = decodeRaster(url, maxLongEdge: nil) else { return nil }
+            f = .raster(raster)
         }
         guard var img = build(f, params, url: url, cacheKeyPrefix: maskKey) else { return nil }
         if o.size != .original {
@@ -1069,12 +1166,19 @@ actor Renderer {
 
     /// Edited thumbnail from a small decode, not kept in the preview cache.
     func thumbnail(url: URL, params: Params) -> CGImage? {
-        guard let f = CIRAWFilter(imageURL: url) else { return nil }
-        let long = max(f.nativeSize.width, f.nativeSize.height, 1)
-        f.scaleFactor = Float(min(1, 600 / long))
+        let src: DecodeSource
+        if AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) {
+            let long = max(f.nativeSize.width, f.nativeSize.height, 1)
+            f.scaleFactor = Float(min(1, 600 / long))
+            src = .raw(f)
+        } else if let r = decodeRaster(url, maxLongEdge: 600) {
+            src = .raster(r)
+        } else {
+            return nil
+        }
         var thumbParams = params
         thumbParams.hdr = false
-        guard let img = build(f, thumbParams) else { return nil }
+        guard let img = build(src, thumbParams) else { return nil }
         let k = min(1, 400 / max(img.extent.width, img.extent.height, 1))
         let small = HDRPipeline.toneMapToSDR(img.transformed(by: CGAffineTransform(scaleX: k, y: k)), ctx: ctx)
         return ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8,
@@ -1132,7 +1236,7 @@ actor Renderer {
     func detectHorizon(url: URL, params: Params) -> Double? {
         var p = params
         p.straighten = 0
-        guard let f = previewFilter(url), let img = build(f, p, skip: .crop) else { return nil }
+        guard let f = previewSource(url), let img = build(f, p, skip: .crop) else { return nil }
         let k = 1024 / max(img.extent.width, img.extent.height)
         let small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
         guard let cg = ctx.createCGImage(small, from: small.extent.integral) else { return nil }
@@ -1157,36 +1261,53 @@ actor Renderer {
         return max(0.0, log2(max(1.0, Double(tagged.contentHeadroom))))
     }
 
-    func build(_ f: CIRAWFilter, _ p: Params, url: URL? = nil, cacheKeyPrefix: String = "", skip: RenderSkip = []) -> CIImage? {
-        f.exposure = Float(p.exposure)
-        if f.isLocalToneMapSupported {
-            // Apple ProRAW DNGs carry an embedded Local Tone Map tuned for `extendedDynamicRangeAmount == 0`
-            // (matching macOS Preview.app). EDR > 1.0 over-attenuates ProRAW exposure and peaks, so SDR uses
-            // edr = 0 and HDR uses Apple's default EDR range (capped at 1.0) without artificial exposure offsets.
-            f.extendedDynamicRangeAmount = p.hdr && p.hdrHeadroom > 0
-                ? Float(min(1.0, max(0.0, 0.5 + p.hdrHeadroom * 0.25)))
-                : 0
-        } else {
-            // Standard camera RAWs: decode SDR with edr = 0 so highlights roll off smoothly
-            // (matching ImageIO / Preview.app without systemToneMap halo artifacts), and decode HDR
-            // with edr capped at 1.0 (0.9 at default 2.0 EV headroom) to preserve true optical
-            // highlights while avoiding CIRAWFilter's >1.0 red-channel halo overshoot.
-            f.extendedDynamicRangeAmount = p.hdr && p.hdrHeadroom > 0
-                ? Float(min(1.0, max(0.0, p.hdrHeadroom * 0.45)))
-                : 0
-        }
-        if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
-        f.neutralTemperature = Float(p.temperature)
-        f.neutralTint = Float(p.tint)
-        f.boostAmount = Float(p.boost)
-        if f.isSharpnessSupported { f.sharpnessAmount = 0 }
-        if f.isDetailSupported { f.detailAmount = 0.5 }
-        if f.isLuminanceNoiseReductionSupported { f.luminanceNoiseReductionAmount = Float(p.luminanceNR) }
-        if f.isColorNoiseReductionSupported { f.colorNoiseReductionAmount = Float(p.colorNR) }
-        if f.isMoireReductionSupported { f.moireReductionAmount = Float(p.moire) }
+    private func build(_ src: DecodeSource, _ p: Params, url: URL? = nil, cacheKeyPrefix: String = "", skip: RenderSkip = []) -> CIImage? {
         let lensProfile = p.lensCorrection ? url.flatMap { LensfunDB.shared.match(url: $0) } : nil
-        if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = p.lensCorrection && lensProfile == nil }
-        guard var img = f.outputImage else { return nil }
+        var img: CIImage
+        switch src {
+        case .raw(let f):
+            f.exposure = Float(p.exposure)
+            if f.isLocalToneMapSupported {
+                // Apple ProRAW DNGs carry an embedded Local Tone Map tuned for `extendedDynamicRangeAmount == 0`
+                // (matching macOS Preview.app). EDR > 1.0 over-attenuates ProRAW exposure and peaks, so SDR uses
+                // edr = 0 and HDR uses Apple's default EDR range (capped at 1.0) without artificial exposure offsets.
+                f.extendedDynamicRangeAmount = p.hdr && p.hdrHeadroom > 0
+                    ? Float(min(1.0, max(0.0, 0.5 + p.hdrHeadroom * 0.25)))
+                    : 0
+            } else {
+                // Standard camera RAWs: decode SDR with edr = 0 so highlights roll off smoothly
+                // (matching ImageIO / Preview.app without systemToneMap halo artifacts), and decode HDR
+                // with edr capped at 1.0 (0.9 at default 2.0 EV headroom) to preserve true optical
+                // highlights while avoiding CIRAWFilter's >1.0 red-channel halo overshoot.
+                f.extendedDynamicRangeAmount = p.hdr && p.hdrHeadroom > 0
+                    ? Float(min(1.0, max(0.0, p.hdrHeadroom * 0.45)))
+                    : 0
+            }
+            if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
+            f.neutralTemperature = Float(p.temperature)
+            f.neutralTint = Float(p.tint)
+            f.boostAmount = Float(p.boost)
+            if f.isSharpnessSupported { f.sharpnessAmount = 0 }
+            if f.isDetailSupported { f.detailAmount = 0.5 }
+            if f.isLuminanceNoiseReductionSupported { f.luminanceNoiseReductionAmount = Float(p.luminanceNR) }
+            if f.isColorNoiseReductionSupported { f.colorNoiseReductionAmount = Float(p.colorNR) }
+            if f.isMoireReductionSupported { f.moireReductionAmount = Float(p.moire) }
+            if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = p.lensCorrection && lensProfile == nil }
+            guard let rawOut = f.outputImage else { return nil }
+            img = rawOut
+
+        case .raster(let r):
+            img = (p.hdr && r.hasNativeHDR) ? (r.hdr ?? r.sdr) : r.sdr
+            if abs(p.exposure) > 1e-4 {
+                img = img.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: p.exposure])
+            }
+            if abs(p.temperature - 6500) > 1.0 || abs(p.tint) > 0.1 {
+                img = img.applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: p.temperature, y: p.tint),
+                    "inputTargetNeutral": CIVector(x: 6500, y: 0),
+                ])
+            }
+        }
         img = HDRPipeline.applyLensCorrection(img, lens: lensProfile, caRed: p.caRed, caBlue: p.caBlue, distortion: p.distortion)
         if p.cameraLook, p.cameraLookAmount > 0.001, let url,
            let lut = CameraLookMatcher.shared.lut(for: url, context: ctx) {
@@ -1219,7 +1340,7 @@ actor Renderer {
         if p.sharpness > 0.001 {
             img = HDRPipeline.sharpen(img, amount: p.sharpness, detail: p.detail)
         }
-        if !f.isLocalToneMapSupported && p.hdr && p.hdrHeadroom > 0.001 {
+        if !src.skipLumaHDRBoost && p.hdr && p.hdrHeadroom > 0.001 {
             // Luminance-monotonic HDR boost (+0.35 EV base at default 2.0 EV headroom)
             // before Apple's ISO Gain Map encoder generates the smooth monochrome gain map.
             // When a conservatively exposed daylight RAW has little/no intrinsic optical
@@ -1314,7 +1435,7 @@ actor Renderer {
 
     /// Average colour (extended sRGB by default, unclamped) of a small patch of the
     /// rendered image at a normalized point (top-left origin).
-    private func sample(_ f: CIRAWFilter, _ p: Params, at pt: CGPoint,
+    private func sample(_ f: DecodeSource, _ p: Params, at pt: CGPoint,
                         space: CFString = CGColorSpace.extendedSRGB,
                         patchSize: CGFloat = 7) -> SIMD3<Double>? {
         guard let img = build(f, p) else { return nil }
@@ -1337,7 +1458,7 @@ actor Renderer {
     /// `.curve(ch)` and selective modes: before every curve and selective change.
     /// `.defringe`: tight 3×3 sample in extended linear Display P3 before defringe.
     func probe(url: URL, params: Params, at pt: CGPoint, mode: DropperMode) -> SIMD3<Double>? {
-        guard let f = previewFilter(url) else { return nil }
+        guard let f = previewSource(url) else { return nil }
         var p = params
         if mode == .defringe {
             p.defringePurple = 0
@@ -1356,7 +1477,7 @@ actor Renderer {
     /// White balance (temperature, tint) that makes the patch at `pt` grey.
     /// Newton steps with a finite-difference Jacobian through the real graph.
     func neutralize(url: URL, params: Params, at pt: CGPoint) -> (Double, Double)? {
-        guard let f = previewFilter(url) else { return nil }
+        guard let f = previewSource(url) else { return nil }
         func err(_ t: Double, _ n: Double) -> SIMD2<Double>? {
             var p = params; p.temperature = t; p.tint = n
             guard let c = sample(f, p, at: pt) else { return nil }
