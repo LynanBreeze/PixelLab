@@ -1275,4 +1275,79 @@ struct HDRPipelineTests {
         #expect(abs(sample(sharpHigh, x: 10, y: 10) - 0.25) < 0.005)
         #expect(sample(sharpHigh, x: 54, y: 54) > 2.0)
     }
+
+    @Test("Gain map export defaults to 0.5x for <1500px images and respects custom gainMapScale")
+    func gainMapScaleExport() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PixelLabGMScale-\(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Create a synthetic 1200x800 (long side < 1500px) HDR 16-bit PQ PNG
+        let w = 1200, h = 800
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let bg = CIImage(color: CIColor(red: 0.3, green: 0.35, blue: 0.4, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let hi = CIImage(color: CIColor(red: 3.5, green: 3.2, blue: 2.8, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 300, y: 200, width: 600, height: 400))
+        let hdrScene = hi.composited(over: bg).cropped(to: rect)
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let pqCS = try #require(CGColorSpace(name: CGColorSpace.displayP3_PQ))
+        let cg = try #require(ctx.createCGImage(hdrScene, from: rect, format: .RGBA16, colorSpace: pqCS, deferred: false, calculateHDRStats: true))
+        let inputURL = root.appendingPathComponent("small_hdr.png")
+        let dest = try #require(CGImageDestinationCreateWithURL(inputURL as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cg, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let r = Renderer.shared
+        var params = try #require(await r.defaults(for: inputURL))
+        params.hdr = true
+        params.hdrHeadroom = 2.0
+
+        func gainMapDims(of url: URL, type: CFString) -> (Int, Int)? {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, type) as? [CFString: Any],
+                  let desc = aux[kCGImageAuxiliaryDataInfoDataDescription] as? [String: Any],
+                  let gw = (desc["Width"] as? NSNumber)?.intValue,
+                  let gh = (desc["Height"] as? NSNumber)?.intValue
+            else { return nil }
+            return (gw, gh)
+        }
+
+        let cases: [(String, ExportFormat, ExportGainMapScale, Int, Int)] = [
+            ("heif_half",    .heif, .half,    600, 400),
+            ("jpeg_half",    .jpeg, .half,    600, 400),
+            ("heif_quarter", .heif, .quarter, 300, 200),
+            ("jpeg_quarter", .jpeg, .quarter, 300, 200),
+            ("heif_full",    .heif, .full,    1200, 800),
+            ("jpeg_full",    .jpeg, .full,    1200, 800),
+        ]
+
+        for (tag, fmt, scale, expW, expH) in cases {
+            let outDir = root.appendingPathComponent(tag)
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let opts = ExportOptions(format: fmt, quality: 0.9, size: .original, colorSpace: .p3,
+                                     hdrMode: .gainMap, gainMapScale: scale, keepMetadata: false)
+            let outURL = try #require(await r.export(url: inputURL, params: params, folder: outDir, options: opts))
+            let isoDims = try #require(gainMapDims(of: outURL, type: kCGImageAuxiliaryDataTypeISOGainMap))
+            let appleDims = try #require(gainMapDims(of: outURL, type: kCGImageAuxiliaryDataTypeHDRGainMap))
+            #expect(isoDims.0 == expW && isoDims.1 == expH, "[\(tag)] ISO expected \(expW)x\(expH), got \(isoDims)")
+            #expect(appleDims.0 == expW && appleDims.1 == expH, "[\(tag)] Apple expected \(expW)x\(expH), got \(appleDims)")
+        }
+
+        // Verify live Gain Map grayscale preview & per-photo export (ExportOptions.gainMapScale == nil)
+        for (scale, expW, expH) in [(ExportGainMapScale.half, 600, 400), (.quarter, 300, 200), (.full, 1200, 800)] {
+            var p = params
+            p.gainMap.scale = scale
+            let maskPrev = try #require(await r.preview(url: inputURL, params: p, histogram: false, gainMapMask: true))
+            #expect(maskPrev.image.width == expW && maskPrev.image.height == expH)
+
+            let outDir = root.appendingPathComponent("perphoto_\(scale.rawValue)")
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let opts = ExportOptions(format: .jpeg, quality: 0.9, size: .original, colorSpace: .p3,
+                                     hdrMode: .gainMap, gainMapScale: nil, keepMetadata: false)
+            let outURL = try #require(await r.export(url: inputURL, params: p, folder: outDir, options: opts))
+            let isoDims = try #require(gainMapDims(of: outURL, type: kCGImageAuxiliaryDataTypeISOGainMap))
+            #expect(isoDims.0 == expW && isoDims.1 == expH)
+        }
+    }
 }

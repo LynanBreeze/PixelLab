@@ -118,12 +118,66 @@ enum ExportHDRMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum ExportGainMapScale: String, CaseIterable, Identifiable, Sendable, Codable {
+    case full = "1x"
+    case half = "0.5x"
+    case quarter = "0.25x"
+    var id: String { rawValue }
+    var scale: CGFloat {
+        switch self {
+        case .full: 1.0
+        case .half: 0.5
+        case .quarter: 0.25
+        }
+    }
+    var shortLabel: String {
+        switch self {
+        case .full: "1×"
+        case .half: "0.5×"
+        case .quarter: "0.25×"
+        }
+    }
+    var label: String {
+        switch self {
+        case .full: L("1×（原图尺寸）")
+        case .half: L("0.5×（长宽减半 · 默认）")
+        case .quarter: L("0.25×（1/4 尺寸）")
+        }
+    }
+}
+
+enum ExportGainMapScaleOption: String, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case full = "1x"
+    case half = "0.5x"
+    case quarter = "0.25x"
+    var id: String { rawValue }
+    var overrideScale: ExportGainMapScale? {
+        switch self {
+        case .auto: nil
+        case .full: .full
+        case .half: .half
+        case .quarter: .quarter
+        }
+    }
+    var label: String {
+        switch self {
+        case .auto: L("跟随照片设置（默认 0.5×）")
+        case .full: L("1×（原图尺寸）")
+        case .half: L("0.5×（长宽减半）")
+        case .quarter: L("0.25×（1/4 尺寸）")
+        }
+    }
+}
+
 struct ExportOptions: Sendable {
     var format: ExportFormat = .jpeg
     var quality = 0.92
     var size: ExportSize = .original
     var colorSpace: ExportColorSpace = .p3
     var hdrMode: ExportHDRMode = .gainMap
+    /// When `nil`, uses each photo's `params.gainMap.scale` (defaults to `.half`).
+    var gainMapScale: ExportGainMapScale? = nil
     var keepMetadata = true
 }
 

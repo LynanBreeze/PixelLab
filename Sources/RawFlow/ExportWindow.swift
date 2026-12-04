@@ -11,6 +11,7 @@ struct ExportWindow: View {
     @AppStorage("export.size") private var size: ExportSize = .original
     @AppStorage("export.colorSpace.v2") private var colorSpace: ExportColorSpace = .p3
     @AppStorage("export.hdrMode.v2") private var hdrMode: ExportHDRMode = .gainMap
+    @AppStorage("export.gainMapScale.v2") private var gainMapScale: ExportGainMapScaleOption = .auto
     @AppStorage("export.metadata") private var keepMetadata = true
     @AppStorage("export.folder") private var folderPath = ""
     @State private var result = ""
@@ -18,8 +19,12 @@ struct ExportWindow: View {
 
     var targets: [ImageItem] { model.selection.isEmpty ? model.images : model.selectedItems }
     var hdrCount: Int { targets.filter(\.params.hdr).count }
+    var usesGainMapExport: Bool {
+        hdrCount > 0 && hdrMode != .sdr && (format == .jpeg || (format == .heif && hdrMode == .gainMap))
+    }
     var options: ExportOptions {
-        ExportOptions(format: format, quality: quality, size: size, colorSpace: colorSpace, hdrMode: hdrMode, keepMetadata: keepMetadata)
+        ExportOptions(format: format, quality: quality, size: size, colorSpace: colorSpace,
+                      hdrMode: hdrMode, gainMapScale: gainMapScale.overrideScale, keepMetadata: keepMetadata)
     }
 
     var body: some View {
@@ -136,6 +141,11 @@ struct ExportWindow: View {
             if hdrCount > 0 {
                 Picker(L("动态范围"), selection: $hdrMode) {
                     ForEach(ExportHDRMode.allCases) { Text($0.label).tag($0) }
+                }
+                if usesGainMapExport {
+                    Picker(L("增益图倍率"), selection: $gainMapScale) {
+                        ForEach(ExportGainMapScaleOption.allCases) { Text($0.label).tag($0) }
+                    }
                 }
                 Text(hdrNote)
                     .font(.caption).foregroundStyle(.secondary)

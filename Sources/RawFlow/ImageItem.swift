@@ -14,6 +14,29 @@ struct GainMapParams: Equatable, Sendable, Codable {
     var softness = 0.0
     /// 1D curve shaping the normalized [0, 1] gain map.
     var curve: [CurvePoint] = CurvePoint.identity
+    /// Resolution scale of the Gain Map relative to the primary image (default 0.5×).
+    var scale: ExportGainMapScale = .half
+
+    init(strength: Double = 1.0, contrast: Double = 0.0, threshold: Double = 0.0,
+         softness: Double = 0.0, curve: [CurvePoint] = CurvePoint.identity,
+         scale: ExportGainMapScale = .half) {
+        self.strength = strength
+        self.contrast = contrast
+        self.threshold = threshold
+        self.softness = softness
+        self.curve = curve
+        self.scale = scale
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        strength = try c.decodeIfPresent(Double.self, forKey: .strength) ?? 1.0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0.0
+        threshold = try c.decodeIfPresent(Double.self, forKey: .threshold) ?? 0.0
+        softness = try c.decodeIfPresent(Double.self, forKey: .softness) ?? 0.0
+        curve = try c.decodeIfPresent([CurvePoint].self, forKey: .curve) ?? CurvePoint.identity
+        scale = try c.decodeIfPresent(ExportGainMapScale.self, forKey: .scale) ?? .half
+    }
 
     var isIdentity: Bool {
         strength == 1.0 && contrast == 0.0 && threshold == 0.0 && softness == 0.0 && curve == CurvePoint.identity

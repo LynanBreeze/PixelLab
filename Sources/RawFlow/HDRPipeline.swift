@@ -179,7 +179,23 @@ enum HDRPipeline {
                 inputs: [hdr, sdr],
                 arguments: ["headroomEV": Float(effHeadroom)]
             ) else { return hdr }
-            gainImg = extracted
+            let gmScale = gm.scale.scale
+            if gmScale < 0.999, hdr.extent.width > 2, hdr.extent.height > 2 {
+                let tw = max(1.0, (hdr.extent.width * gmScale).rounded())
+                let th = max(1.0, (hdr.extent.height * gmScale).rounded())
+                let down = extracted
+                    .clampedToExtent()
+                    .transformed(by: CGAffineTransform(translationX: -hdr.extent.minX, y: -hdr.extent.minY))
+                    .transformed(by: CGAffineTransform(scaleX: tw / hdr.extent.width, y: th / hdr.extent.height))
+                    .cropped(to: CGRect(x: 0, y: 0, width: tw, height: th))
+                gainImg = down
+                    .clampedToExtent()
+                    .transformed(by: CGAffineTransform(scaleX: hdr.extent.width / tw, y: hdr.extent.height / th))
+                    .transformed(by: CGAffineTransform(translationX: hdr.extent.minX, y: hdr.extent.minY))
+                    .cropped(to: hdr.extent)
+            } else {
+                gainImg = extracted
+            }
             minStops = 0.0
             maxStops = Float(effHeadroom)
         }

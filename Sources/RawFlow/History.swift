@@ -149,8 +149,10 @@ enum HistoryDescriber {
         // Gain Map (ignore auto-reset when main layer changed)
         let mainLayerChanged = !changes.isEmpty
         if old.gainMap != new.gainMap && (!mainLayerChanged || !new.gainMap.isIdentity) {
-            if new.gainMap.isIdentity {
+            if new.gainMap == GainMapParams() {
                 add(.gainMap, L("重置增益图"), nil, "sun.max.trianglebadge.exclamationmark")
+            } else if old.gainMap.scale != new.gainMap.scale {
+                add(.gainMap, L("增益图倍率"), new.gainMap.scale.shortLabel, "sun.max.trianglebadge.exclamationmark")
             } else if diff(old.gainMap.strength, new.gainMap.strength) {
                 add(.gainMap, L("增益强度"), String(format: "%.0f%%", new.gainMap.strength * 100), "sun.max.trianglebadge.exclamationmark")
             } else if diff(old.gainMap.contrast, new.gainMap.contrast) {

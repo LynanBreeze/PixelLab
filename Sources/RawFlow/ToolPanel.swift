@@ -508,6 +508,25 @@ struct GainMapControls: View {
                     .foregroundStyle(model.showGainMapMask ? Color.cyan : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                HStack(spacing: 8) {
+                    Text(L("增益图倍率"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { model.primarySelection?.params.gainMap.scale ?? .half },
+                        set: { s in model.mutateGainMap(coalesce: "gainMap.scale") { $0.scale = s } }
+                    )) {
+                        ForEach(ExportGainMapScale.allCases) { s in
+                            Text(s.shortLabel).tag(s)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 156)
+                }
+                .padding(.vertical, 2)
+
                 gainSlider(L("增益强度"), \.strength, 0...2, fmt: "%.2f", centered: false, resetValue: 1.0)
                 gainSlider(L("对比度"), \.contrast, -1...1, fmt: "%+.2f", centered: true, resetValue: 0.0)
                 gainSlider(L("暗部阈值"), \.threshold, 0...1, fmt: "%.2f", centered: false, resetValue: 0.0)

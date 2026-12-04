@@ -403,3 +403,9 @@
 "纹理" = "Texture";
 "清晰度" = "Clarity";
 "去雾" = "Dehaze";
+"增益图倍率" = "Gain Map Scale";
+"跟随照片设置（默认 0.5×）" = "Per-Photo Setting (Default 0.5×)";
+"1×（原图尺寸）" = "1× (Full Size)";
+"0.5×（长宽减半）" = "0.5× (Half Size)";
+"0.5×（长宽减半 · 默认）" = "0.5× (Half Size · Default)";
+"0.25×（1/4 尺寸）" = "0.25× (Quarter Size)";

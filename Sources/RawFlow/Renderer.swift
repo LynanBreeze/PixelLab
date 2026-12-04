@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -140,12 +141,18 @@ actor Renderer {
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
         guard let img = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
+        let gmScale = params.gainMap.scale.scale
         if params.hdr && gainMapMask {
             let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
             if !f.isLocalToneMapSupported,
                let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-               let heifData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92),
-               let appleGM = Self.extractISOGainMap(from: heifData) {
+               let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale),
+               let appleGM = Self.extractISOGainMap(
+                from: gmData,
+                primaryWidth: Int(img.extent.width.rounded()),
+                primaryHeight: Int(img.extent.height.rounded()),
+                gainMapScale: gmScale
+               ) {
                 if params.gainMap.isIdentity {
                     return Rendered(image: appleGM.cgImage, histogram: histogram ? Self.histogram(appleGM.cgImage, hdr: false) : nil)
                 }
@@ -171,25 +178,37 @@ actor Renderer {
             if !f.isLocalToneMapSupported {
                 let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-                   let heifData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92) {
-                    if params.gainMap.isIdentity,
-                       let appleHDR = CIImage(data: heifData, options: [.expandToHDR: true]) {
+                   let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale) {
+                    if let appleGM = Self.extractISOGainMap(
+                        from: gmData,
+                        primaryWidth: Int(img.extent.width.rounded()),
+                        primaryHeight: Int(img.extent.height.rounded()),
+                        gainMapScale: gmScale
+                    ) {
+                        if params.gainMap.isIdentity && !appleGM.resized,
+                           let appleHDR = CIImage(data: gmData, options: [.expandToHDR: true]) {
+                            finalImg = appleHDR
+                        } else {
+                            finalImg = HDRPipeline.applyGainMap(
+                                hdr: img, sdr: sdr, params: params.gainMap,
+                                headroomEV: params.hdrHeadroom, showMask: false,
+                                forceReconstruct: true,
+                                appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops)
+                            )
+                        }
+                    } else if params.gainMap.isIdentity,
+                              let appleHDR = CIImage(data: gmData, options: [.expandToHDR: true]) {
                         finalImg = appleHDR
-                    } else if let appleGM = Self.extractISOGainMap(from: heifData) {
-                        finalImg = HDRPipeline.applyGainMap(
-                            hdr: img, sdr: sdr, params: params.gainMap,
-                            headroomEV: params.hdrHeadroom, showMask: false,
-                            appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops)
-                        )
                     }
                 } else if !params.gainMap.isIdentity {
                     finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
                                                         headroomEV: params.hdrHeadroom, showMask: false)
                 }
-            } else if !params.gainMap.isIdentity {
+            } else if !params.gainMap.isIdentity || params.gainMap.scale != .half {
                 let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
-                                                    headroomEV: params.hdrHeadroom, showMask: false)
+                                                    headroomEV: params.hdrHeadroom, showMask: false,
+                                                    forceReconstruct: true)
             }
             if let ov = overlayMask { finalImg = MaskPipeline.applyOverlay(finalImg, mask: ov, cacheKeyPrefix: maskKey) }
             guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
@@ -310,7 +329,16 @@ actor Renderer {
 
     func export(url: URL, params: Params, folder: URL, options o: ExportOptions) -> URL? {
         let maskKey = maskCacheKey(url: url, params: params)
-        guard let f = CIRAWFilter(imageURL: url), var img = build(f, params, url: url, cacheKeyPrefix: maskKey) else { return nil }
+        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        if o.size != .original && params.guides.isEmpty {
+            let nativeLong = max(f.nativeSize.width, f.nativeSize.height, 1)
+            let cropMin = max(0.05, min(params.crop.width, params.crop.height))
+            let rotMargin: CGFloat = params.straighten != 0 ? 1.2 : 1.0
+            let neededLong = CGFloat(o.size.rawValue) / cropMin * rotMargin * 1.15
+            let rawScale = min(1.0, neededLong / nativeLong)
+            if rawScale < 0.98 { f.scaleFactor = Float(rawScale) }
+        }
+        guard var img = build(f, params, url: url, cacheKeyPrefix: maskKey) else { return nil }
         if o.size != .original {
             img = Self.lanczosDownscale(img, maxLongEdge: CGFloat(o.size.rawValue))
         }
@@ -343,10 +371,28 @@ actor Renderer {
 
         let wantsHDR = params.hdr && o.hdrMode != .sdr
         if wantsHDR {
-            var base = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey)
-            if o.size != .original {
-                base = Self.lanczosDownscale(base, maxLongEdge: CGFloat(o.size.rawValue))
+            // Materialize the HDR graph once (with HDR stats) before mutating `f` for SDR base,
+            // avoiding redundant full-resolution RAW/Metal re-evaluations during Gain Map encoding.
+            var needsHDRStats = true
+            if let hdrCG = ctx.createCGImage(img, from: img.extent, format: .RGBAh,
+                                             colorSpace: HDRPipeline.workingSpace,
+                                             deferred: false, calculateHDRStats: true) {
+                img = CIImage(cgImage: hdrCG)
+                needsHDRStats = false
             }
+
+            var sdrParams = params
+            sdrParams.hdr = false
+            var sdrRaw = build(f, sdrParams, url: url, cacheKeyPrefix: maskKey) ?? img
+            if o.size != .original {
+                sdrRaw = Self.lanczosDownscale(sdrRaw, maxLongEdge: CGFloat(o.size.rawValue))
+            }
+            if let sdrRawCG = ctx.createCGImage(sdrRaw, from: sdrRaw.extent, format: .RGBAh,
+                                                colorSpace: HDRPipeline.workingSpace,
+                                                deferred: false, calculateHDRStats: true) {
+                sdrRaw = CIImage(cgImage: sdrRawCG)
+            }
+            let base = HDRPipeline.toneMapToSDR(sdrRaw, ctx: ctx)
             let sdrBaseForGainMap: CIImage? = base
             let isGainMapExport = o.format == .jpeg || (o.format == .heif && o.hdrMode == .gainMap)
             if !f.isLocalToneMapSupported, let sdrBase = sdrBaseForGainMap {
@@ -355,38 +401,45 @@ actor Renderer {
                 // Direct HDR exports or custom GainMapParams reconstruct through Apple's ISO Gain Map first.
                 if !isGainMapExport || !params.gainMap.isIdentity {
                     if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-                       let heifData = encodeAppleISOGainMap(hdr: img, sdr: sdrBase, colorSpace: p3, quality: max(0.92, o.quality)) {
+                       let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdrBase, colorSpace: p3, quality: max(0.92, o.quality)) {
                         if params.gainMap.isIdentity,
-                           let appleHDR = CIImage(data: heifData, options: [.expandToHDR: true]) {
+                           let appleHDR = CIImage(data: gmData, options: [.expandToHDR: true]) {
                             img = appleHDR
-                        } else if let appleGM = Self.extractISOGainMap(from: heifData) {
+                            needsHDRStats = true
+                        } else if let appleGM = Self.extractISOGainMap(from: gmData) {
                             img = HDRPipeline.applyGainMap(
                                 hdr: img, sdr: sdrBase, params: params.gainMap,
                                 headroomEV: params.hdrHeadroom, showMask: false,
                                 appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops)
                             )
+                            needsHDRStats = true
                         }
                     } else if !params.gainMap.isIdentity {
                         img = HDRPipeline.applyGainMap(hdr: img, sdr: sdrBase, params: params.gainMap,
                                                        headroomEV: params.hdrHeadroom, showMask: false)
+                        needsHDRStats = true
                     }
                 }
             } else if !params.gainMap.isIdentity, let sdrBase = sdrBaseForGainMap {
                 img = HDRPipeline.applyGainMap(hdr: img, sdr: sdrBase, params: params.gainMap,
                                                headroomEV: params.hdrHeadroom, showMask: false)
+                needsHDRStats = true
             }
-            let hdrImg = (ctx.calculateHDRStats(for: img) ?? img).settingProperties(ciMeta)
+            let hdrImg = (needsHDRStats ? (ctx.calculateHDRStats(for: img) ?? img) : img).settingProperties(ciMeta)
             let pqName: CFString = o.colorSpace == .rec2020 ? CGColorSpace.itur_2100_PQ : CGColorSpace.displayP3_PQ
 
+            let gmScale = (o.gainMapScale ?? params.gainMap.scale).scale
             switch o.format {
             case .jpeg:
                 return writeDualGainMap(hdrImg: hdrImg, sdrBase: sdrBaseForGainMap, to: out, type: .jpeg,
-                                        colorSpace: o.colorSpace, quality: o.quality, baseProps: props)
+                                        colorSpace: o.colorSpace, quality: o.quality,
+                                        gainMapScale: gmScale, baseProps: props)
 
             case .heif:
                 if o.hdrMode == .gainMap {
                     return writeDualGainMap(hdrImg: hdrImg, sdrBase: sdrBaseForGainMap, to: out, type: .heic,
-                                            colorSpace: o.colorSpace, quality: o.quality, baseProps: props)
+                                            colorSpace: o.colorSpace, quality: o.quality,
+                                            gainMapScale: gmScale, baseProps: props)
                 } else {
                     guard let pqCS = CGColorSpace(name: pqName) else { return nil }
                     let repOpts: [CIImageRepresentationOption: Any] = [
@@ -453,11 +506,27 @@ actor Renderer {
         return CGImageDestinationFinalize(dest) ? out : nil
     }
 
+    static func clampedGainMapScale(_ gainMapScale: CGFloat) -> CGFloat {
+        CGFloat(min(1.0, max(0.1, Double(gainMapScale))))
+    }
+
+    static func heifGainMapSubsampleFactor(for gainMapScale: CGFloat) -> Int {
+        let clampedScale = Double(clampedGainMapScale(gainMapScale))
+        return min(10, max(1, Int((1.0 / clampedScale).rounded())))
+    }
+
+    static func alignedGainMapBytesPerRow(width: Int) -> Int {
+        ((max(1, width) + 63) / 64) * 64
+    }
+
     /// Encodes an `(hdr, sdr)` pair using Apple's native ISO 21496-1 Gain Map pipeline
-    /// (`kCGImageDestinationEncodeToISOGainmap`, 0.5x grayscale gain map), matching `HDR_iOS17.swift`.
-    private func encodeAppleISOGainMap(hdr: CIImage, sdr: CIImage, colorSpace: CGColorSpace, quality: Double) -> Data? {
+    /// (`kCGImageDestinationEncodeToISOGainmap`), using fast JPEG encoding (identical ISO Gain Map
+    /// & XMP metadata to HEIF, ~5x faster than HEVC encode/decode).
+    private func encodeAppleISOGainMap(hdr: CIImage, sdr: CIImage, colorSpace: CGColorSpace, quality: Double,
+                                       gainMapScale: CGFloat = 0.5) -> Data? {
         let hdrOpaque = hdr.settingAlphaOne(in: hdr.extent)
         let sdrOpaque = sdr.settingAlphaOne(in: hdrOpaque.extent)
+        let subsampleFactor = Self.heifGainMapSubsampleFactor(for: gainMapScale)
         let encodeOpts: [CIImageRepresentationOption: Any] = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality,
             CIImageRepresentationOption(rawValue: kCGImageDestinationEncodeRequest as String): kCGImageDestinationEncodeToISOGainmap,
@@ -465,18 +534,30 @@ actor Renderer {
                 kCGImageDestinationEncodeBaseIsSDR: true,
                 "kCGImageDestinationEncodeBaseColorSpace": colorSpace,
                 "kCGImageDestinationEncodeAlternateColorSpace": colorSpace,
-                "kCGImageDestinationEncodeGainMapSubsampleFactor": 2,
+                "kCGImageDestinationEncodeGainMapSubsampleFactor": subsampleFactor,
                 kCGImagePropertyColorModel: kCGImagePropertyColorModelGray,
             ] as [AnyHashable: Any],
             .hdrImage: hdrOpaque,
         ]
-        return ctx.heifRepresentation(of: sdrOpaque, format: .RGBA8, colorSpace: colorSpace, options: encodeOpts)
+        return ctx.jpegRepresentation(of: sdrOpaque, colorSpace: colorSpace, options: encodeOpts)
+            ?? ctx.heifRepresentation(of: sdrOpaque, format: .RGBA8, colorSpace: colorSpace, options: encodeOpts)
     }
 
-    private static func extractISOGainMap(from heifData: Data) -> (cgImage: CGImage, minStops: Double, maxStops: Double)? {
-        guard let src = CGImageSourceCreateWithData(heifData as CFData, nil),
-              let aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any],
-              let desc = aux[kCGImageAuxiliaryDataInfoDataDescription] as? [CFString: Any],
+    private static func extractISOGainMap(
+        from data: Data,
+        primaryWidth: Int? = nil,
+        primaryHeight: Int? = nil,
+        gainMapScale: CGFloat? = nil
+    ) -> (cgImage: CGImage, minStops: Double, maxStops: Double, resized: Bool)? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              var aux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any]
+        else { return nil }
+
+        let origW = ((aux[kCGImageAuxiliaryDataInfoDataDescription] as? [String: Any])?["Width"] as? NSNumber)?.intValue
+        if let pw = primaryWidth, let ph = primaryHeight, let scale = gainMapScale {
+            aux = resized8BitGainMapAuxiliaryInfo(aux, primaryWidth: pw, primaryHeight: ph, gainMapScale: scale)
+        }
+        guard let desc = aux[kCGImageAuxiliaryDataInfoDataDescription] as? [CFString: Any],
               let rawData = aux[kCGImageAuxiliaryDataInfoData] as? Data,
               let w = desc[kCGImagePropertyWidth] as? Int,
               let h = desc[kCGImagePropertyHeight] as? Int,
@@ -495,13 +576,78 @@ actor Renderer {
         if let obj = aux[kCGImageAuxiliaryDataInfoMetadata] {
             let ref = obj as CFTypeRef
             if CFGetTypeID(ref) == CGImageMetadataGetTypeID(),
-               let data = CGImageMetadataCreateXMPData(ref as! CGImageMetadata, nil) as Data?,
-               let xmp = String(data: data, encoding: .utf8) {
+               let metaData = CGImageMetadataCreateXMPData(ref as! CGImageMetadata, nil) as Data?,
+               let xmp = String(data: metaData, encoding: .utf8) {
                 if let mn = xmlTag("HDRToneMap:GainMapMin", in: xmp).flatMap(Double.init) { minStops = max(0.0, mn) }
                 if let mx = xmlTag("HDRToneMap:GainMapMax", in: xmp).flatMap(Double.init) { maxStops = max(minStops + 0.05, mx) }
             }
         }
-        return (cg, minStops, maxStops)
+        return (cg, minStops, maxStops, origW != nil && origW != w)
+    }
+
+    /// Bilinearly downsamples an 8-bit grayscale Gain Map auxiliary dictionary when ImageIO
+    /// outputs a gain map larger than `gainMapScale` (for example, macOS ImageIO ignores
+    /// `kCGImageDestinationEncodeGainMapSubsampleFactor` when the primary long edge is < 1500px).
+    static func resized8BitGainMapAuxiliaryInfo(
+        _ info: [CFString: Any],
+        primaryWidth: Int,
+        primaryHeight: Int,
+        gainMapScale: CGFloat
+    ) -> [CFString: Any] {
+        guard let description = info[kCGImageAuxiliaryDataInfoDataDescription] as? [String: Any],
+              let data = info[kCGImageAuxiliaryDataInfoData] as? Data else {
+            return info
+        }
+        let sourceWidth = (description["Width"] as? NSNumber)?.intValue ?? 0
+        let sourceHeight = (description["Height"] as? NSNumber)?.intValue ?? 0
+        let sourceBytesPerRow = (description["BytesPerRow"] as? NSNumber)?.intValue ?? sourceWidth
+        guard sourceWidth > 0, sourceHeight > 0,
+              sourceBytesPerRow >= sourceWidth,
+              data.count >= sourceBytesPerRow * sourceHeight,
+              primaryWidth > 0, primaryHeight > 0 else {
+            return info
+        }
+
+        let requestedScale = clampedGainMapScale(gainMapScale)
+        let currentScale = max(CGFloat(sourceWidth) / CGFloat(primaryWidth),
+                               CGFloat(sourceHeight) / CGFloat(primaryHeight))
+        guard currentScale > requestedScale + 0.001 else {
+            return info
+        }
+
+        let targetWidth = max(1, Int((CGFloat(primaryWidth) * requestedScale).rounded()))
+        let targetHeight = max(1, Int((CGFloat(primaryHeight) * requestedScale).rounded()))
+        let targetBytesPerRow = alignedGainMapBytesPerRow(width: targetWidth)
+        var resizedData = Data(count: targetBytesPerRow * targetHeight)
+
+        let vImageOK: Bool = data.withUnsafeBytes { srcRaw in
+            resizedData.withUnsafeMutableBytes { dstRaw in
+                guard let srcPtr = srcRaw.baseAddress, let dstPtr = dstRaw.baseAddress else { return false }
+                var srcBuf = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: srcPtr),
+                    height: vImagePixelCount(sourceHeight),
+                    width: vImagePixelCount(sourceWidth),
+                    rowBytes: sourceBytesPerRow
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstPtr,
+                    height: vImagePixelCount(targetHeight),
+                    width: vImagePixelCount(targetWidth),
+                    rowBytes: targetBytesPerRow
+                )
+                return vImageScale_Planar8(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+            }
+        }
+        guard vImageOK else { return info }
+
+        var updatedDescription = description
+        updatedDescription["Width"] = targetWidth
+        updatedDescription["Height"] = targetHeight
+        updatedDescription["BytesPerRow"] = targetBytesPerRow
+        var updatedInfo = info
+        updatedInfo[kCGImageAuxiliaryDataInfoDataDescription] = updatedDescription
+        updatedInfo[kCGImageAuxiliaryDataInfoData] = resizedData
+        return updatedInfo
     }
 
     /// Writes an 8-bit SDR base image (matching `SDR 兼容预览` tone mapping) plus BOTH
@@ -509,17 +655,27 @@ actor Renderer {
     /// metadata for cross-device compatibility across Apple Photos, Xiaomi/Android, and WeChat.
     private func writeDualGainMap(hdrImg: CIImage, sdrBase: CIImage? = nil, to out: URL, type: UTType,
                                   colorSpace: ExportColorSpace, quality: Double,
+                                  gainMapScale: CGFloat = 0.5,
                                   baseProps: [CFString: Any]) -> URL? {
         let hdrOpaque = hdrImg.settingAlphaOne(in: hdrImg.extent)
         let sdrBaseCI = (sdrBase ?? HDRPipeline.toneMapToSDR(hdrOpaque, ctx: ctx)).settingAlphaOne(in: hdrOpaque.extent)
         let baseCSName = colorSpace == .sRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3
         guard let baseCS = CGColorSpace(name: baseCSName) else { return nil }
 
-        guard let tmpHEIF = encodeAppleISOGainMap(hdr: hdrOpaque, sdr: sdrBaseCI, colorSpace: baseCS, quality: max(0.90, quality)),
-              let tmpSrc = CGImageSourceCreateWithData(tmpHEIF as CFData, nil),
-              let baseSDR = CGImageSourceCreateImageAtIndex(tmpSrc, 0, nil),
-              let isoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(tmpSrc, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any]
+        // Render the clean 8-bit SDR base image once directly (avoiding HEVC decode & double lossy compression)
+        guard let baseSDR = ctx.createCGImage(sdrBaseCI, from: hdrOpaque.extent, format: .RGBX8, colorSpace: baseCS, deferred: false),
+              let tmpGM = encodeAppleISOGainMap(hdr: hdrOpaque, sdr: CIImage(cgImage: baseSDR), colorSpace: baseCS,
+                                                quality: max(0.90, quality), gainMapScale: gainMapScale),
+              let tmpSrc = CGImageSourceCreateWithData(tmpGM as CFData, nil),
+              let rawIsoAux = CGImageSourceCopyAuxiliaryDataInfoAtIndex(tmpSrc, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any]
         else { return nil }
+
+        let isoAux = Self.resized8BitGainMapAuxiliaryInfo(
+            rawIsoAux,
+            primaryWidth: baseSDR.width,
+            primaryHeight: baseSDR.height,
+            gainMapScale: gainMapScale
+        )
 
         let fallbackStops = max(0.1, log2(Double(max(1.05, hdrImg.contentHeadroom))))
         let isoMeta: CGImageMetadata? = isoAux[kCGImageAuxiliaryDataInfoMetadata].flatMap { obj in
