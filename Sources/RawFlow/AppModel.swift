@@ -189,12 +189,22 @@ final class AppModel {
     }
     var compareSplit = 0.5
 
-    var agentOpen = true
+    static let agentOpenByDefaultKey = "agent.openByDefault"
+    static var agentOpenByDefault: Bool {
+        get { UserDefaults.standard.object(forKey: agentOpenByDefaultKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: agentOpenByDefaultKey) }
+    }
+
+    var agentOpen = AppModel.agentOpenByDefault
     /// Whether an API is set up; refreshed when the settings change.
     var apiBound = Agent.loadSettings() != nil
-    /// Opens the API settings popover on the side rail.
-    var showAPISettings = false {
-        didSet { if !showAPISettings { refreshAPI() } }
+    /// Active tab in the Settings window.
+    var settingsTab: SettingsTab = .general
+    /// Set by ChatBar / SideRail; SideRail opens the settings window and clears it.
+    var settingsRequested = false
+    func openSettings(_ tab: SettingsTab = .general) {
+        settingsTab = tab
+        settingsRequested = true
     }
     /// Opens the per-photo history popover on the side rail.
     var showHistory = false
@@ -637,10 +647,11 @@ final class AppModel {
         }
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, !self.showAPISettings,
+            guard let self,
                   let keyWin = NSApp?.keyWindow,
                   !(keyWin is NSPanel),
                   keyWin.identifier?.rawValue != "export",
+                  keyWin.identifier?.rawValue != "settings",
                   !(keyWin.firstResponder is NSText)
             else { return e }
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])

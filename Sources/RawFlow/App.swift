@@ -41,5 +41,13 @@ struct RawFlowApp: App {
         }
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
+
+        Window(L("设置"), id: "settings") {
+            SettingsWindow()
+                .environment(model)
+                .preferredColorScheme(.dark)
+        }
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
     }
 }

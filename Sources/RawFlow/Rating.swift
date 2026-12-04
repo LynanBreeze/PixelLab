@@ -99,6 +99,10 @@ struct PhotoInfo: Sendable {
     var camera = "", lens = ""
     var focal = "", aperture = "", shutter = "", iso = "", bias = ""
     var date = "", size = "", file = ""
+    /// Detected in-camera Creative Look code (e.g. Sony "FL", "FL2", "FL3"), if present.
+    var creativeLook = ""
+    /// True if the RAW file carries an embedded in-camera JPEG preview for 3D LUT color matching.
+    var hasEmbeddedPreview = false
 
     static func read(_ url: URL) -> PhotoInfo {
         var i = PhotoInfo()
@@ -130,6 +134,10 @@ struct PhotoInfo: Sendable {
         }
         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         i.file = "\(url.pathExtension.uppercased()) · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
+        if make.lowercased().contains("sony") || url.pathExtension.lowercased() == "arw" {
+            i.creativeLook = SonyCreativeLook.read(from: url) ?? ""
+        }
+        i.hasEmbeddedPreview = CameraLookMatcher.hasEmbeddedPreview(url)
         return i
     }
 

@@ -1173,6 +1173,14 @@ actor Renderer {
         if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = p.lensCorrection && lensProfile == nil }
         guard var img = f.outputImage else { return nil }
         img = HDRPipeline.applyLensCorrection(img, lens: lensProfile, caRed: p.caRed, caBlue: p.caBlue, distortion: p.distortion)
+        if p.cameraLook, p.cameraLookAmount > 0.001, let url,
+           let lut = CameraLookMatcher.shared.lut(for: url, context: ctx) {
+            img = CameraLookMatcher.apply(img, lut: lut, amount: p.cameraLookAmount)
+        }
+        if !p.customLUT.isEmpty, p.customLUTAmount > 0.001,
+           let lut = CustomLUTStore.shared.lut(id: p.customLUT) {
+            img = CameraLookMatcher.apply(img, lut: lut, amount: p.customLUTAmount)
+        }
 
         // Unified GPU grading kernel in Display P3 so tone, saturation/vibrance,
         // curves/levels, and selective colour match identically between SDR and HDR.

@@ -130,8 +130,8 @@ struct AppCommands: Commands {
             Divider()
         }
 
-        CommandGroup(after: .appSettings) {
-            Button(L("API 设置") + "…") { model.showAPISettings = true }
+        CommandGroup(replacing: .appSettings) {
+            Button(L("设置…")) { openWindow(id: "settings") }
                 .keyboardShortcut(",", modifiers: .command)
         }
     }

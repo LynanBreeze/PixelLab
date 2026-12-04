@@ -1244,6 +1244,24 @@ struct HDRPipelineTests {
                    format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
         #expect(abs(cpx[0] - 0.4) < 0.01)
         #expect(kpx[0] > cpx[0] && kpx[0] < 1.0)
+
+        // Strong pincushion distortion (like Tamron 28-200mm at 58mm on portrait 3:2) must auto-scale
+        // so the bottom border is never clamped/smeared across dozens of rows.
+        var pincushion = LensCorrectionParams()
+        pincushion.distModel = .ptlens
+        pincushion.distA = 0.004; pincushion.distB = 0.005; pincushion.distC = 0.010
+        let portraitRect = CGRect(x: 0, y: 0, width: 300, height: 450)
+        let darkBody = CIImage(color: CIColor(red: 0.2, green: 0.2, blue: 0.2, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: portraitRect)
+        let brightBottomEdge = CIImage(color: CIColor(red: 0.9, green: 0.9, blue: 0.9, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 300, height: 2))
+        let portrait = brightBottomEdge.composited(over: darkBody).cropped(to: portraitRect)
+        let correctedPortrait = HDRPipeline.applyLensCorrection(portrait, lens: pincushion, caRed: 0, caBlue: 0)
+        var edgePx = [Float](repeating: 0, count: 4)
+        ctx.render(correctedPortrait, toBitmap: &edgePx, rowBytes: 16, bounds: CGRect(x: 150, y: 1, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        // Without autoScale, row y=1 would clamp to y=0 (0.9) and smear 0.9 across the bottom 10+ rows.
+        #expect(edgePx[0] < 0.35)
     }
 
     @Test("HDRPipeline.sharpen enhances edge contrast with detail control while preserving flat regions and HDR")
@@ -1349,5 +1367,99 @@ struct HDRPipelineTests {
             let isoDims = try #require(gainMapDims(of: outURL, type: kCGImageAuxiliaryDataTypeISOGainMap))
             #expect(isoDims.0 == expW && isoDims.1 == expH)
         }
+    }
+
+    @Test("SonyCreativeLook parses ARW MakerNote tags and CameraLookLUT preserves HDR headroom")
+    func sonyCreativeLookAndLUT() throws {
+        // 1. Build a minimal valid little-endian TIFF -> ExifIFD -> Sony MakerNote (tag 0xB020)
+        func buildFakeSonyTIFF(style: String, withHeader: Bool) -> Data {
+            var b = [UInt8]()
+            func appendU16(_ v: UInt16) { b.append(UInt8(v & 0xFF)); b.append(UInt8(v >> 8)) }
+            func appendU32(_ v: UInt32) {
+                b.append(UInt8(v & 0xFF)); b.append(UInt8((v >> 8) & 0xFF))
+                b.append(UInt8((v >> 16) & 0xFF)); b.append(UInt8((v >> 24) & 0xFF))
+            }
+            // TIFF header (8 bytes): II, 42, IFD0 at offset 8
+            b.append(contentsOf: [0x49, 0x49]); appendU16(42); appendU32(8)
+            // IFD0 at 8 (1 entry = 18 bytes -> ends at 26): ExifIFD (0x8769) at offset 26
+            appendU16(1); appendU16(0x8769); appendU16(4); appendU32(1); appendU32(26); appendU32(0)
+            // ExifIFD at 26 (1 entry = 18 bytes -> ends at 44): MakerNote (0x927C) at offset 44
+            appendU16(1); appendU16(0x927C); appendU16(7); appendU32(64); appendU32(44); appendU32(0)
+            // MakerNote at 44
+            if withHeader { b.append(contentsOf: Array("SONY DSC \0\0\0".utf8)) }
+            let styleBytes = Array(style.utf8) + [0]
+            appendU16(1); appendU16(0xB020); appendU16(2); appendU32(UInt32(styleBytes.count))
+            if styleBytes.count <= 4 {
+                for i in 0..<4 { b.append(i < styleBytes.count ? styleBytes[i] : 0) }
+                appendU32(0)
+            } else {
+                let strOff = UInt32(b.count + 8)
+                appendU32(strOff); appendU32(0)
+                b.append(contentsOf: styleBytes)
+            }
+            return Data(b)
+        }
+
+        #expect(SonyCreativeLook.parseCreativeStyle(from: buildFakeSonyTIFF(style: "FL", withHeader: true)) == "FL")
+        #expect(SonyCreativeLook.parseCreativeStyle(from: buildFakeSonyTIFF(style: "FL2", withHeader: false)) == "FL2")
+        #expect(SonyCreativeLook.parseCreativeStyle(from: buildFakeSonyTIFF(style: "FL3", withHeader: true)) == "FL3")
+        #expect(SonyCreativeLook.parseCreativeStyle(from: buildFakeSonyTIFF(style: "Standard", withHeader: true)) == "Standard")
+        #expect(Look.find("sony_fl") != nil && Look.find("sony_fl2") != nil && Look.find("sony_fl3") != nil)
+
+        // 2. Fit a 17^3 LUT to a warm film shift (+0.12 R, -0.10 B) and verify SDR accuracy + HDR headroom preservation
+        let count = 64 * 64
+        var raw = [UInt8](repeating: 0, count: count * 4)
+        var jpg = [UInt8](repeating: 0, count: count * 4)
+        for i in 0..<count {
+            let r = UInt8((i * 7) & 0xFF)
+            let g = UInt8(((i / 64) * 4) & 0xFF)
+            let bl = UInt8(((i * 3) / 2) & 0xFF)
+            raw[i * 4] = r; raw[i * 4 + 1] = g; raw[i * 4 + 2] = bl; raw[i * 4 + 3] = 255
+            jpg[i * 4] = UInt8(min(255, Int(r) + 30))
+            jpg[i * 4 + 1] = g
+            jpg[i * 4 + 2] = UInt8(max(0, Int(bl) - 25))
+            jpg[i * 4 + 3] = 255
+        }
+        let lut = CameraLookLUT.fit(raw: raw, jpeg: jpg, count: count)
+
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let sdrIn = CIImage(color: CIColor(red: 0.2, green: 0.2, blue: 0.2, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let sdrOut = CameraLookMatcher.apply(sdrIn, lut: lut, amount: 1.0)
+        var px = [Float](repeating: 0, count: 4)
+        ctx.render(sdrOut, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(px[0] > px[1] && px[1] > px[2])
+
+        // HDR highlight (> 3.0) must remain > 2.5 after applying the LUT (no SDR 1.0 clipping)
+        let hdrIn = CIImage(color: CIColor(red: 3.2, green: 3.0, blue: 2.8, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let hdrOut = CameraLookMatcher.apply(hdrIn, lut: lut, amount: 1.0)
+        ctx.render(hdrOut, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(max(px[0], max(px[1], px[2])) > 2.5)
+
+        // 3. Parse a .cube 3D LUT (2x2x2 swapping R and B channels) and verify both SDR swap & HDR preservation
+        let cubeText = """
+        # Test R/B swap LUT
+        TITLE "SwapRB"
+        LUT_3D_SIZE 2
+        0.0 0.0 0.0
+        0.0 0.0 1.0
+        0.0 1.0 0.0
+        0.0 1.0 1.0
+        1.0 0.0 0.0
+        1.0 0.0 1.0
+        1.0 1.0 0.0
+        1.0 1.0 1.0
+        """
+        let cubeLUT = try #require(CameraLookLUT.parseCube(Data(cubeText.utf8)))
+        #expect(cubeLUT.dim == 2)
+        let redIn = CIImage(color: CIColor(red: 0.8, green: 0.1, blue: 0.05, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let swapped = CameraLookMatcher.apply(redIn, lut: cubeLUT, amount: 1.0)
+        ctx.render(swapped, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 8, y: 8, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(px[2] > 0.7 && px[0] < 0.1)
+        #expect(Look.cameraMenu.count == 13) // "none" + 12 Sony Creative Looks
+        #expect(Look.customMenu.count >= 7)
     }
 }

@@ -1,27 +1,110 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Look templates under the library as a vertical list, each previewed on the
-/// current photo. Choosing one writes its values into the photo's own sliders,
-/// curves and selective colour.
+private enum TemplateCategory: String, CaseIterable, Identifiable {
+    case camera, custom
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .camera: L("机内")
+        case .custom: L("自选")
+        }
+    }
+}
+
+/// Look templates under the library, split into In-Camera (Sony Creative Looks +
+/// embedded JPEG 3D LUT match) and Custom (user-imported `.cube` LUTs + built-in styles).
 struct TemplateStrip: View {
     @Environment(AppModel.self) var model
+    @AppStorage("template.category") private var category: TemplateCategory = .camera
+    @State private var customLUTs: [CustomLUTItem] = CustomLUTStore.shared.list()
 
     var body: some View {
         let item = model.primarySelection
         let current = item?.params.style ?? "none"
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("调色模板")).font(.headline)
-            ScrollView {
-                LazyVStack(spacing: 4) {
-                    ForEach(Look.menu, id: \.id) { s in
-                        LookRow(id: s.id, name: s.name, item: item, current: current == s.id)
+            HStack(spacing: 8) {
+                Text(L("调色模板")).font(.headline)
+                Spacer(minLength: 4)
+                Picker("", selection: $category) {
+                    ForEach(TemplateCategory.allCases) { c in
+                        Text(c.label).tag(c)
                     }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 112)
             }
-            .scrollIndicators(.automatic)
+
+            if category == .camera {
+                if let item, item.info?.hasEmbeddedPreview == true || !(item.info?.creativeLook.isEmpty ?? true) {
+                    CameraLookRow(item: item)
+                }
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(Look.cameraMenu, id: \.id) { s in
+                            LookRow(id: s.id, name: s.name, item: item, current: current == s.id)
+                        }
+                    }
+                }
+                .scrollIndicators(.automatic)
+            } else {
+                Button(action: importLUTs) {
+                    Label(L("导入 LUT (.cube)…"), systemImage: "plus.square.on.square")
+                        .font(.callout)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.glass)
+
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        if !customLUTs.isEmpty {
+                            ForEach(customLUTs) { lut in
+                                CustomLUTRow(lut: lut, item: item) {
+                                    deleteLUT(lut)
+                                }
+                            }
+                            Divider().padding(.vertical, 4)
+                        }
+                        ForEach(Look.customMenu, id: \.id) { s in
+                            LookRow(id: s.id, name: s.name, item: item, current: current == s.id)
+                        }
+                    }
+                }
+                .scrollIndicators(.automatic)
+            }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
         .disabled(item == nil)
+        .onAppear { customLUTs = CustomLUTStore.shared.list() }
+    }
+
+    private func importLUTs() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
+        panel.prompt = L("导入 LUT")
+        guard panel.runModal() == .OK else { return }
+        let added = CustomLUTStore.shared.importFiles(panel.urls)
+        customLUTs = CustomLUTStore.shared.list()
+        if let first = added.first {
+            model.mutate {
+                $0.customLUT = first.id
+                $0.customLUTAmount = 1.0
+            }
+        }
+    }
+
+    private func deleteLUT(_ lut: CustomLUTItem) {
+        if model.primarySelection?.params.customLUT == lut.id {
+            model.mutate { $0.customLUT = "" }
+        }
+        CustomLUTStore.shared.delete(id: lut.id)
+        customLUTs = CustomLUTStore.shared.list()
     }
 }
 
@@ -110,5 +193,148 @@ private struct LookRow: View {
                 model.clearTemplateHover("template-\(id)")
             }
         }
+    }
+}
+
+/// Toggle + drag-to-adjust strength row that matches the RAW's in-camera Creative Look
+/// (e.g. Sony FL / FL2 / FL3) via a 3D LUT fitted from its embedded JPEG preview.
+private struct CameraLookRow: View {
+    @Environment(AppModel.self) var model
+    let item: ImageItem
+    @State private var width: CGFloat = 1
+    @State private var start: Double?
+
+    var active: Bool { item.params.cameraLook }
+    var amount: Double { item.params.cameraLookAmount }
+    var label: String {
+        if let code = item.info?.creativeLook, !code.isEmpty {
+            return L("机内直出 · %@", code)
+        }
+        return L("匹配机内直出色彩")
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "camera.filters")
+                .font(.callout)
+                .foregroundStyle(active ? Color.accentColor : .secondary)
+                .frame(width: 22)
+            Text(label)
+                .font(.callout)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(active ? .primary : .secondary)
+            Spacer(minLength: 4)
+            if active {
+                Text("\(Int((amount * 100).rounded()))%")
+                    .font(.caption).monospacedDigit().foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .background {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? Color.accentColor.opacity(0.16) : Color.white.opacity(0.06))
+                if active {
+                    Rectangle().fill(Color.accentColor.opacity(0.38))
+                        .frame(width: width * amount)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.mutate {
+                $0.cameraLook.toggle()
+                if $0.cameraLook && $0.cameraLookAmount <= 0.01 { $0.cameraLookAmount = 1.0 }
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 3)
+                .onChanged { g in
+                    guard active else { return }
+                    let s0 = start ?? amount
+                    start = s0
+                    let v = min(1, max(0, s0 + g.translation.width / width))
+                    model.mutate(coalesce: "cameraLookAmount") { $0.cameraLookAmount = v }
+                }
+                .onEnded { _ in start = nil },
+            isEnabled: active
+        )
+        .help(active ? L("点击关闭 · ↔ 拖动调节机内创意外观强度") : L("从 RAW 内嵌机内预览拟合 3D LUT，还原拍摄时的创意外观（保留 HDR 高光）"))
+    }
+}
+
+
+/// Clickable + drag-to-adjust strength row for a user-imported `.cube` 3D LUT.
+private struct CustomLUTRow: View {
+    @Environment(AppModel.self) var model
+    let lut: CustomLUTItem
+    let item: ImageItem?
+    let onDelete: () -> Void
+    @State private var width: CGFloat = 1
+    @State private var start: Double?
+
+    var active: Bool { item?.params.customLUT == lut.id }
+    var amount: Double { item?.params.customLUTAmount ?? 1.0 }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "cube.fill")
+                .font(.callout)
+                .foregroundStyle(active ? Color.accentColor : .secondary)
+                .frame(width: 22)
+            Text(lut.name)
+                .font(.callout)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(active ? .primary : .secondary)
+            Spacer(minLength: 4)
+            if active {
+                Text("\(Int((amount * 100).rounded()))%")
+                    .font(.caption).monospacedDigit().foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .background {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? Color.accentColor.opacity(0.16) : Color.white.opacity(0.06))
+                if active {
+                    Rectangle().fill(Color.accentColor.opacity(0.38))
+                        .frame(width: width * amount)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.mutate {
+                if $0.customLUT == lut.id {
+                    $0.customLUT = ""
+                } else {
+                    $0.customLUT = lut.id
+                    if $0.customLUTAmount <= 0.01 { $0.customLUTAmount = 1.0 }
+                }
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 3)
+                .onChanged { g in
+                    guard active else { return }
+                    let s0 = start ?? amount
+                    start = s0
+                    let v = min(1, max(0, s0 + g.translation.width / width))
+                    model.mutate(coalesce: "customLUTAmount") { $0.customLUTAmount = v }
+                }
+                .onEnded { _ in start = nil },
+            isEnabled: active
+        )
+        .contextMenu {
+            Button(L("删除 LUT"), role: .destructive, action: onDelete)
+        }
+        .help(active ? L("点击关闭 · ↔ 拖动调节 LUT 强度 · 右键删除") : L("点击应用此 LUT · 右键删除"))
     }
 }

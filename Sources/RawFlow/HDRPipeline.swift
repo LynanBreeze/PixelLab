@@ -2359,6 +2359,7 @@ private struct LensCorrectionUniforms {
     var caRed: Float
     var caBlue: Float
     var distortion: Float
+    var autoScale: Float
 }
 
 private final class LensCorrectionKernel: CIImageProcessorKernel {
@@ -2375,8 +2376,57 @@ private final class LensCorrectionKernel: CIImageProcessorKernel {
 
     override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
         let full = (arguments?["fullExtent"] as? CGRect) ?? outputRect
-        let pad = max(64.0, max(full.width, full.height) * 0.08)
+        let pad = max(64.0, max(full.width, full.height) * 0.12)
         return outputRect.insetBy(dx: -pad, dy: -pad).intersection(full)
+    }
+
+    /// Computes the minimum zoom factor `>= 1.0` (matching Lensfun `GetAutoScale` / Lightroom)
+    /// so pincushion distortion or TCA never samples outside the input texture bounds.
+    private static func computeAutoScale(full: CGRect, p: LensCorrectionParams, distortion: Float) -> Float {
+        let distModel = p.distModel.rawValue
+        guard distModel != 0 || abs(distortion) > 1e-5 else { return 1.0 }
+        let halfW = max(1.0, Float(full.width * 0.5))
+        let halfH = max(1.0, Float(full.height * 0.5))
+        let invMinHalf = 1.0 / min(halfW, halfH)
+        let cropRatio = Float(p.cropRatio)
+        let distA = Float(p.distA), distB = Float(p.distB), distC = Float(p.distC)
+
+        func maxBoundaryRatio(scale: Float) -> Float {
+            var maxRatio: Float = 0
+            func check(_ dx: Float, _ dy: Float) {
+                let sdx = dx / scale, sdy = dy / scale
+                let r = hypot(sdx, sdy) * invMinHalf * cropRatio
+                let r2 = r * r
+                var kDist: Float = 1.0
+                if distModel == 1 {
+                    kDist = distA * r2 + (1.0 - distA)
+                } else if distModel == 2 {
+                    kDist = 1.0 + distA * r2 + distB * r2 * r2
+                } else if distModel == 3 {
+                    kDist = distA * r2 * r + distB * r2 + distC * r + (1.0 - distA - distB - distC)
+                }
+                kDist *= (1.0 - distortion * 0.12 * (r2 - 1.0))
+                let rx = abs(sdx * kDist) / halfW
+                let ry = abs(sdy * kDist) / halfH
+                maxRatio = max(maxRatio, max(rx, ry))
+            }
+            let steps = 16
+            for i in 0...steps {
+                let t = Float(i) / Float(steps)
+                check(halfW * t, halfH)
+                check(halfW, halfH * t)
+            }
+            return maxRatio
+        }
+
+        if maxBoundaryRatio(scale: 1.0) <= 1.0001 { return 1.0 }
+        var lo: Float = 1.0, hi: Float = 1.5
+        while maxBoundaryRatio(scale: hi) > 1.0 && hi < 3.0 { hi *= 1.5 }
+        for _ in 0..<12 {
+            let mid = 0.5 * (lo + hi)
+            if maxBoundaryRatio(scale: mid) > 1.0 { lo = mid } else { hi = mid }
+        }
+        return hi
     }
 
     override class func process(with inputs: [CIImageProcessorInput]?,
@@ -2397,6 +2447,8 @@ private final class LensCorrectionKernel: CIImageProcessorKernel {
         let halfH = max(1.0, Float(min(full.width, full.height) * 0.5))
         let halfDiag = max(1.0, Float(hypot(full.width, full.height) * 0.5))
 
+        let autoScale = computeAutoScale(full: full, p: p, distortion: distortion)
+
         var u = LensCorrectionUniforms(
             cx: Float(full.midX - inp.region.minX),
             cy: Float(inp.region.maxY - full.midY),
@@ -2412,7 +2464,8 @@ private final class LensCorrectionKernel: CIImageProcessorKernel {
             bb: Float(p.bb), cb: Float(p.cb), vb: Float(p.vb),
             hasVignetting: p.hasVignetting ? 1 : 0,
             vk1: Float(p.vk1), vk2: Float(p.vk2), vk3: Float(p.vk3),
-            caRed: caRed, caBlue: caBlue, distortion: distortion
+            caRed: caRed, caBlue: caBlue, distortion: distortion,
+            autoScale: autoScale
         )
         enc.setComputePipelineState(pso)
         enc.setTexture(inTex, index: 0)
@@ -2444,6 +2497,7 @@ private final class LensCorrectionKernel: CIImageProcessorKernel {
         float vk1; float vk2; float vk3;
         float caRed; float caBlue;
         float distortion;
+        float autoScale;
     };
 
     kernel void lensCorrection(
@@ -2457,7 +2511,7 @@ private final class LensCorrectionKernel: CIImageProcessorKernel {
 
         float2 pxPos = float2(u.ox + float(gid.x) + 0.5f, u.oy + float(gid.y) + 0.5f);
         float2 center = float2(u.cx, u.cy);
-        float2 d = pxPos - center;
+        float2 d = (pxPos - center) / max(1.0f, u.autoScale);
         float r = length(d) * u.invHalfH * u.cropRatio;
         float r2 = r * r;
 

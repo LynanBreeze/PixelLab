@@ -75,16 +75,16 @@ struct SideRail: View {
                     button("sparkles", help: model.agentOpen ? L("关闭 AI 对话") : L("打开 AI 对话"), on: model.agentOpen) {
                         withAnimation(.smooth(duration: 0.3)) { model.agentOpen.toggle() }
                     }
-                    button("key", help: L("API 设置"), on: model.showAPISettings) { model.showAPISettings = true }
-                        .popover(isPresented: $model.showAPISettings, arrowEdge: .leading) {
-                            APISettingsView().environment(model)
-                        }
+                    button("gearshape", help: L("设置 ⌘,"), on: false) { openWindow(id: "settings") }
                 }
             }
         }
         .padding(.vertical, 12)
         .onChange(of: model.exportRequested) { _, v in
             if v { openWindow(id: "export"); model.exportRequested = false }
+        }
+        .onChange(of: model.settingsRequested) { _, v in
+            if v { openWindow(id: "settings"); model.settingsRequested = false }
         }
         .alert(L("重置调整"), isPresented: $showResetConfirm) {
             if model.canResetToOriginal {
@@ -122,9 +122,9 @@ struct SideRail: View {
             }
         }
         .onAppear {
-            if Agent.loadSettings() == nil && !UserDefaults.standard.bool(forKey: "api.promptedOnce") {
+            if model.agentOpen && Agent.loadSettings() == nil && !UserDefaults.standard.bool(forKey: "api.promptedOnce") {
                 UserDefaults.standard.set(true, forKey: "api.promptedOnce")
-                Task { try? await Task.sleep(for: .seconds(1)); model.showAPISettings = true }
+                Task { try? await Task.sleep(for: .seconds(1)); model.openSettings(.api) }
             }
         }
     }
@@ -174,6 +174,7 @@ struct SideRail: View {
 }
 
 struct APISettingsView: View {
+    var embedded = false
     @Environment(AppModel.self) var model
     @AppStorage("agent.base") private var base = ""
     @AppStorage("agent.model") private var modelName = ""
@@ -190,7 +191,9 @@ struct APISettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L("API 设置")).font(.headline)
+            if !embedded {
+                Text(L("API 设置")).font(.headline)
+            }
             if Vault.available {
                 Picker("", selection: $custom) {
                     Text(L("口令")).tag(false)
@@ -204,8 +207,8 @@ struct APISettingsView: View {
                 models
             }
         }
-        .padding(16)
-        .frame(width: 320)
+        .padding(embedded ? 0 : 16)
+        .frame(width: embedded ? nil : 320)
     }
 
     var passphrase: some View {

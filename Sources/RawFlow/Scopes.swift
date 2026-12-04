@@ -234,6 +234,12 @@ struct InfoCard: View {
                 ForEach([i.focal, i.aperture, i.shutter, i.iso, i.bias].filter { !$0.isEmpty }, id: \.self) {
                     Text($0).font(.caption.monospacedDigit())
                 }
+                if !i.creativeLook.isEmpty {
+                    Text(SonyCreativeLook.displayName(i.creativeLook))
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(.white.opacity(0.12), in: Capsule())
+                }
             }
             Text([i.date, i.size, i.file].filter { !$0.isEmpty }.joined(separator: "　"))
                 .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)

@@ -21,6 +21,19 @@ enum HistoryDescriber {
 
     static func describe(from old: Params, to new: Params) -> Summary {
         // Style template switch or strength change (touches many tone/curve fields at once)
+        if old.cameraLook != new.cameraLook {
+            return Summary(title: L("匹配机内创意外观"), detail: new.cameraLook ? L("开启") : L("关闭"), icon: "camera.filters")
+        }
+        if abs(old.cameraLookAmount - new.cameraLookAmount) > 1e-6 && new.cameraLook {
+            return Summary(title: L("机内创意外观强度"), detail: String(format: "%.0f%%", new.cameraLookAmount * 100), icon: "camera.filters")
+        }
+        if old.customLUT != new.customLUT {
+            let name = new.customLUT.isEmpty ? L("关闭") : (new.customLUT as NSString).deletingPathExtension
+            return Summary(title: L("自选 LUT"), detail: name, icon: "cube")
+        }
+        if abs(old.customLUTAmount - new.customLUTAmount) > 1e-6 && !new.customLUT.isEmpty {
+            return Summary(title: L("LUT 强度"), detail: String(format: "%.0f%%", new.customLUTAmount * 100), icon: "cube")
+        }
         if old.style != new.style {
             let name = new.style == "none" ? L("无风格") : (Look.find(new.style)?.name ?? new.style)
             return Summary(title: L("应用风格"), detail: name, icon: "paintpalette")

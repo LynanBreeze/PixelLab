@@ -79,11 +79,11 @@ struct ChatBar: View {
                         }
                     }
                     .animation(.spring(duration: 0.45, bounce: 0.25), value: placeholder)
-                    // Without an API, a click opens the binding popover instead.
+                    // Without an API, a click opens the API tab in Settings instead.
                     .overlay {
                         if !model.apiBound {
                             Color.clear.contentShape(Rectangle())
-                                .onTapGesture { model.showAPISettings = true }
+                                .onTapGesture { model.openSettings(.api) }
                         }
                     }
 

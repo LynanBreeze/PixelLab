@@ -81,6 +81,12 @@ struct Look: Sendable {
 
     /// Ids shown in the list; "none" is the untouched photo.
     static let menu: [(id: String, name: String)] = [("none", L("原始"))] + all.map { ($0.id, $0.name) }
+    /// Sony in-camera Creative Look presets.
+    static let cameraMenu: [(id: String, name: String)] =
+        [("none", L("原始"))] + all.filter { $0.id.hasPrefix("sony_") }.map { ($0.id, $0.name) }
+    /// Built-in custom style presets.
+    static let customMenu: [(id: String, name: String)] =
+        [("none", L("原始"))] + all.filter { !$0.id.hasPrefix("sony_") }.map { ($0.id, $0.name) }
 
     static let all: [Look] = [
         {
@@ -139,6 +145,111 @@ struct Look: Sendable {
             var l = Look(id: "fade", name: L("褪色"))
             l.saturation = -0.18; l.contrast = -0.1
             l.curves[0] = pts([0.09, 0.3, 0.52, 0.75, 0.94])
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_st", name: L("Sony ST（标准）"))
+            l.contrast = 0.04; l.vibrance = 0.05
+            l.curves[0] = pts([0.005, 0.245, 0.50, 0.76, 0.995])
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_pt", name: L("Sony PT（肖像）"))
+            l.contrast = -0.05; l.highlights = -0.10; l.shadows = 0.08
+            l.temperature = 140; l.tint = 4; l.saturation = -0.05; l.vibrance = 0.06
+            l.selective[0].hue = 0.06; l.selective[0].saturation = -0.06; l.selective[0].luminance = 0.08
+            l.selective[1].luminance = 0.06
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_nt", name: L("Sony NT（中性）"))
+            l.contrast = -0.12; l.highlights = -0.12; l.shadows = 0.10
+            l.saturation = -0.15
+            l.curves[0] = pts([0.02, 0.26, 0.50, 0.74, 0.98])
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_vv", name: L("Sony VV（鲜明）"))
+            l.contrast = 0.14; l.saturation = 0.22; l.vibrance = 0.20; l.blacks = -0.05
+            l.curves[0] = pts([0.0, 0.225, 0.50, 0.785, 1.0])
+            l.selective[2].saturation = 0.12
+            l.selective[4].saturation = 0.16; l.selective[4].luminance = -0.06
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_vv2", name: L("Sony VV2（鲜明 2）"))
+            l.exposure = 0.10; l.contrast = 0.10; l.highlights = -0.08; l.shadows = 0.12
+            l.saturation = 0.18; l.vibrance = 0.24
+            l.curves[0] = pts([0.01, 0.245, 0.515, 0.785, 0.995])
+            l.selective[3].saturation = 0.14; l.selective[4].saturation = 0.14
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_fl", name: L("Sony FL（胶片）"))
+            l.contrast = 0.14; l.highlights = -0.15; l.shadows = -0.06; l.blacks = -0.08
+            l.saturation = -0.08; l.vibrance = 0.12
+            l.curves[0] = pts([0.03, 0.22, 0.49, 0.77, 0.98])
+            l.curves[1] = pts([0.015, 0.23, 0.50, 0.77, 0.99])
+            l.curves[3] = pts([0.04, 0.25, 0.49, 0.74, 0.96])
+            l.selective[0].hue = 0.08; l.selective[0].saturation = -0.08
+            l.selective[2].hue = 0.22; l.selective[2].saturation = -0.22; l.selective[2].luminance = -0.12
+            l.selective[3].saturation = 0.12; l.selective[3].luminance = -0.10
+            l.selective[4].hue = -0.12; l.selective[4].saturation = 0.10; l.selective[4].luminance = -0.15
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_fl2", name: L("Sony FL2（胶片 2）"))
+            l.contrast = -0.06; l.highlights = -0.22; l.shadows = 0.12; l.blacks = 0.06
+            l.temperature = 280; l.tint = 4
+            l.saturation = -0.16; l.vibrance = 0.08
+            l.curves[0] = pts([0.06, 0.28, 0.51, 0.75, 0.95])
+            l.curves[1] = pts([0.04, 0.275, 0.515, 0.765, 0.97])
+            l.curves[3] = pts([0.045, 0.26, 0.49, 0.715, 0.92])
+            l.selective[1].hue = -0.12; l.selective[1].saturation = 0.10; l.selective[1].luminance = 0.05
+            l.selective[2].hue = -0.18; l.selective[2].saturation = -0.28; l.selective[2].luminance = -0.06
+            l.selective[4].hue = -0.10; l.selective[4].saturation = -0.14; l.selective[4].luminance = 0.06
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_fl3", name: L("Sony FL3（胶片 3）"))
+            l.contrast = 0.10; l.highlights = -0.10; l.shadows = 0.04; l.whites = 0.08
+            l.temperature = -120; l.tint = -2
+            l.saturation = 0.06; l.vibrance = 0.18
+            l.curves[0] = pts([0.02, 0.24, 0.50, 0.78, 0.99])
+            l.curves[2] = pts([0.015, 0.245, 0.505, 0.775, 1.0])
+            l.curves[3] = pts([0.035, 0.255, 0.51, 0.77, 0.99])
+            l.selective[0].hue = 0.05; l.selective[0].saturation = 0.08
+            l.selective[2].hue = 0.25; l.selective[2].saturation = -0.12; l.selective[2].luminance = 0.05
+            l.selective[3].saturation = 0.18
+            l.selective[4].hue = -0.15; l.selective[4].saturation = 0.20; l.selective[4].luminance = -0.08
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_in", name: L("Sony IN（即时）"))
+            l.contrast = -0.14; l.highlights = -0.18; l.shadows = 0.14; l.blacks = 0.08
+            l.temperature = -140; l.tint = -4; l.saturation = -0.22
+            l.curves[0] = pts([0.08, 0.29, 0.51, 0.74, 0.94])
+            l.curves[2] = pts([0.06, 0.285, 0.515, 0.745, 0.95])
+            l.curves[3] = pts([0.07, 0.285, 0.50, 0.72, 0.92])
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_sh", name: L("Sony SH（柔和明亮）"))
+            l.exposure = 0.35; l.contrast = -0.22; l.highlights = -0.20; l.shadows = 0.28; l.blacks = 0.08
+            l.saturation = -0.14; l.vibrance = 0.08
+            l.curves[0] = pts([0.05, 0.30, 0.55, 0.79, 0.98])
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_bw", name: L("Sony BW（黑白）"))
+            l.saturation = -1.0; l.contrast = 0.12; l.blacks = -0.05
+            l.curves[0] = pts([0.01, 0.23, 0.50, 0.78, 0.99])
+            return l
+        }(),
+        {
+            var l = Look(id: "sony_se", name: L("Sony SE（棕褐色）"))
+            l.saturation = -0.82; l.temperature = 1400; l.tint = 10; l.contrast = -0.04
+            l.curves[0] = pts([0.04, 0.27, 0.51, 0.75, 0.96])
             return l
         }(),
     ]

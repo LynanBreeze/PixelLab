@@ -122,6 +122,12 @@ struct Params: Equatable, Sendable, Codable {
     // 风格
     var style = "none"
     var styleAmount = 1.0
+    /// Match the camera's in-camera Creative Look (e.g. Sony FL / FL2 / FL3) via 3D LUT fitted from embedded JPEG.
+    var cameraLook = false
+    var cameraLookAmount = 1.0
+    /// User-imported `.cube` 3D LUT filename in CustomLUTStore (empty = none).
+    var customLUT = ""
+    var customLUTAmount = 1.0
     // 曲线 / 色阶 / 可选颜色
     var grade = ColorGrade()
     // Gain Map 增益图层
