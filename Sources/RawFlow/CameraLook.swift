@@ -234,32 +234,61 @@ final class CameraLookLUT: @unchecked Sendable {
         var conf = [Float](repeating: 0, count: total)
         for i in 0..<total where weight[i] > 1e-4 {
             delta[i] = sumDelta[i] / weight[i]
-            conf[i] = min(1.0, weight[i] / (weight[i] + 4.0))
+            conf[i] = min(1.0, weight[i] / (weight[i] + 2.0))
         }
 
-        // Smooth & fill unpopulated lattice cells via iterative 6-neighbor Laplacian diffusion.
-        var next = delta
-        for _ in 0..<8 {
+        // Confidence-weighted 6-neighbor Laplacian diffusion:
+        // - Unobserved cells propagate from populated neighbors only (never diluted by empty zero cells).
+        // - Observed cells stay tightly anchored to their measured delta (`origDelta`), preventing
+        //   sky/shadow color shifts from shrinking back toward raw.
+        let origDelta = delta
+        let origConf = conf
+        var fillW = conf
+        var nextDelta = delta
+        var nextW = fillW
+        for _ in 0..<14 {
             for b in 0..<n {
                 for g in 0..<n {
                     for r in 0..<n {
                         let idx = (b * n + g) * n + r
                         var acc = SIMD3<Float>.zero
-                        var cnt: Float = 0
-                        if r > 0     { acc += delta[idx - 1]; cnt += 1 }
-                        if r < n - 1 { acc += delta[idx + 1]; cnt += 1 }
-                        if g > 0     { acc += delta[idx - n]; cnt += 1 }
-                        if g < n - 1 { acc += delta[idx + n]; cnt += 1 }
-                        if b > 0     { acc += delta[idx - n * n]; cnt += 1 }
-                        if b < n - 1 { acc += delta[idx + n * n]; cnt += 1 }
-                        let avg = acc / max(1, cnt)
-                        let c = conf[idx]
-                        // Observed cells blend gently toward neighbors; unobserved cells diffuse smoothly.
-                        next[idx] = c > 0 ? (delta[idx] * (0.65 + 0.30 * c) + avg * (0.35 - 0.30 * c)) : avg * 0.96
+                        var wSum: Float = 0
+                        @inline(__always) func addNb(_ nb: Int) {
+                            let w = fillW[nb]
+                            if w > 1e-5 {
+                                acc += delta[nb] * w
+                                wSum += w
+                            }
+                        }
+                        if r > 0     { addNb(idx - 1) }
+                        if r < n - 1 { addNb(idx + 1) }
+                        if g > 0     { addNb(idx - n) }
+                        if g < n - 1 { addNb(idx + n) }
+                        if b > 0     { addNb(idx - n * n) }
+                        if b < n - 1 { addNb(idx + n * n) }
+
+                        let oc = origConf[idx]
+                        if oc > 0 {
+                            if wSum > 1e-5 {
+                                let avg = acc / wSum
+                                let keep = 0.85 + 0.14 * oc
+                                nextDelta[idx] = origDelta[idx] * keep + avg * (1.0 - keep)
+                            } else {
+                                nextDelta[idx] = origDelta[idx]
+                            }
+                            nextW[idx] = oc
+                        } else if wSum > 1e-5 {
+                            nextDelta[idx] = acc / wSum
+                            nextW[idx] = min(0.85, wSum / 6.0)
+                        } else {
+                            nextDelta[idx] = .zero
+                            nextW[idx] = 0
+                        }
                     }
                 }
             }
-            swap(&delta, &next)
+            swap(&delta, &nextDelta)
+            swap(&fillW, &nextW)
         }
 
         let inv = 1.0 / Float(n - 1)
@@ -331,11 +360,15 @@ final class CameraLookMatcher: @unchecked Sendable {
         f.extendedDynamicRangeAmount = 0
         if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
         if f.isSharpnessSupported { f.sharpnessAmount = 0 }
-        guard let rawOut = f.outputImage else { return nil }
+        let lensProfile = LensfunDB.shared.match(url: url)
+        if f.isLensCorrectionSupported { f.isLensCorrectionEnabled = (lensProfile == nil) }
+        guard var rawOut = f.outputImage else { return nil }
+        if let lensProfile {
+            rawOut = HDRPipeline.applyLensCorrection(rawOut, lens: lensProfile, caRed: 0, caBlue: 0, distortion: 0)
+        }
 
-        let sdrRaw = HDRPipeline.toneMapToSDR(rawOut, ctx: ctx)
-        let e = sdrRaw.extent
-        let scaled = sdrRaw
+        let e = rawOut.extent
+        let scaled = rawOut
             .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
             .transformed(by: CGAffineTransform(scaleX: CGFloat(targetW) / max(1, e.width),
                                                y: CGFloat(targetH) / max(1, e.height)))

@@ -1377,7 +1377,7 @@ struct HDRPipelineTests {
     }
 
     @Test("SonyCreativeLook parses ARW MakerNote tags and CameraLookLUT preserves HDR headroom")
-    func sonyCreativeLookAndLUT() throws {
+    func sonyCreativeLookAndLUT() async throws {
         // 1. Build a minimal valid little-endian TIFF -> ExifIFD -> Sony MakerNote (tag 0xB020)
         func buildFakeSonyTIFF(style: String, withHeader: Bool) -> Data {
             var b = [UInt8]()
@@ -1468,6 +1468,54 @@ struct HDRPipelineTests {
         #expect(px[2] > 0.7 && px[0] < 0.1)
         #expect(Look.cameraMenu.count == 13) // "none" + 12 Sony Creative Looks
         #expect(Look.customMenu.count >= 7)
+
+        // 4. Real Sony ARW + OOC JPEG check (when local DSC07149 sample is present):
+        //    fitted CameraLook should closely match Sony OOC FL sky & shadow RGB (no Laplacian shrinkage).
+        let arwURL = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/DSC07149.ARW")
+        let jpgURL = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/DSC07149.JPG")
+        if FileManager.default.fileExists(atPath: arwURL.path),
+           FileManager.default.fileExists(atPath: jpgURL.path),
+           let oocSrc = CGImageSourceCreateWithURL(jpgURL as CFURL, nil),
+           let oocCG = CGImageSourceCreateThumbnailAtIndex(oocSrc, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: 256,
+           ] as CFDictionary) {
+            let r = Renderer.shared
+            var p = try #require(await r.defaults(for: arwURL))
+            p.hdr = false
+            p.cameraLook = true
+            p.cameraLookAmount = 1.0
+            let prev = try #require(await r.preview(url: arwURL, params: p, histogram: false))
+            func regionAvg(_ cg: CGImage, y0: Double, y1: Double) -> SIMD3<Double> {
+                let w = 171, h = 256
+                var buf = [UInt8](repeating: 0, count: w * h * 4)
+                let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+                buf.withUnsafeMutableBytes { ptr in
+                    if let c = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                         bytesPerRow: w * 4, space: p3,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                        c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    }
+                }
+                let r0 = Int(Double(h) * y0), r1 = Int(Double(h) * y1)
+                var sum = SIMD3<Double>.zero; var n = 0.0
+                for y in r0..<r1 {
+                    for x in 0..<w {
+                        let o = (y * w + x) * 4
+                        sum += SIMD3(Double(buf[o]), Double(buf[o + 1]), Double(buf[o + 2]))
+                        n += 1
+                    }
+                }
+                return sum / max(1, n)
+            }
+            let skyOOC = regionAvg(oocCG, y0: 0.0, y1: 0.20)
+            let skyOut = regionAvg(prev.image, y0: 0.0, y1: 0.20)
+            let shOOC = regionAvg(oocCG, y0: 0.85, y1: 1.0)
+            let shOut = regionAvg(prev.image, y0: 0.85, y1: 1.0)
+            #expect(abs(skyOut.z - skyOOC.z) < 4.0, "Sky blue diff too large: out=\(skyOut) ooc=\(skyOOC)")
+            #expect(abs(shOut.y - shOOC.y) < 3.0, "Shadow luma diff too large: out=\(shOut) ooc=\(shOOC)")
+        }
     }
 
     @Test("Scene-adaptive lumaHDRBoost lifts conservative daylight ARWs while preserving high-headroom sunset ARW")
