@@ -1168,7 +1168,7 @@ private final class DefringeKernel: CIImageProcessorKernel {
         float pBell = u.purple > 0.001f ? (hueRangeMask(outH, u.pLo, u.pHi, 18.0f) * u.purple) : 0.0f;
         float gBell = u.green  > 0.001f ? (hueRangeMask(outH, u.gLo, u.gHi, 18.0f) * u.green)  : 0.0f;
         isPurple = (pBell >= gBell);
-        return max(pBell, gBell) * smoothstep(0.04f, 0.16f, outS);
+        return max(pBell, gBell) * smoothstep(0.03f, 0.11f, outS);
     }
 
     kernel void defringe(
@@ -1205,7 +1205,7 @@ private final class DefringeKernel: CIImageProcessorKernel {
         float belowPeak = smoothstep(0.14f, 0.48f, lMax - cL);
         float highlightNearby = smoothstep(0.32f, 0.70f, lMax);
         // Extra guard against bright sky pixels sitting next to a dark tree (cL > lAvg near lMax).
-        float skySideGuard = 1.0f - smoothstep(0.04f, 0.18f, cL - lAvg) * (1.0f - smoothstep(0.45f, 0.90f, lMax - cL));
+        float skySideGuard = 1.0f - smoothstep(0.04f, 0.18f, cL - lAvg) * (1.0f - smoothstep(0.08f, 0.28f, lMax - cL));
         // Protect bright cloud-to-blue-sky transitions (bright blue sky where cL > 1.25 and hue in 195°…248°).
         float isBrightSky = (h >= 195.0f && h < 248.0f)
             ? smoothstep(1.15f, 1.45f, cL) * (1.0f - smoothstep(235.0f, 248.0f, h))

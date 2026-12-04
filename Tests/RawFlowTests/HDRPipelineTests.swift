@@ -538,6 +538,22 @@ struct HDRPipelineTests {
                    format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
         let hiSpread = max(mpx[0], max(mpx[1], mpx[2])) - min(mpx[0], min(mpx[1], mpx[2]))
         #expect(hiSpread < 0.05)
+
+        // Low-saturation purple bokeh trapped between dark pine needles with bright sky nearby
+        // (cL > lAvg from surrounding dark needles, while lMax > cL from nearby bright sky) must also be defringed.
+        let needles = CIImage(color: CIColor(red: 0.03, green: 0.06, blue: 0.03, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let bokeh = CIImage(color: CIColor(red: 0.48, green: 0.45, blue: 0.68, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 16, y: 8, width: 10, height: 8))
+        let skyPatch = CIImage(color: CIColor(red: 1.8, green: 1.8, blue: 1.8, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 26, y: 0, width: 22, height: 24))
+        let bokehScene = skyPatch.composited(over: bokeh.composited(over: needles)).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 24))
+        let bokehOut = HDRPipeline.defringe(bokehScene, purple: 1.0, green: 0.0, radius: 0.5, purpleHue: (225, 350))
+        var bkPx = [Float](repeating: 0, count: 4)
+        ctx.render(bokehOut, toBitmap: &bkPx, rowBytes: 16, bounds: CGRect(x: 23, y: 12, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        let bkSpread = max(bkPx[0], max(bkPx[1], bkPx[2])) - min(bkPx[0], min(bkPx[1], bkPx[2]))
+        #expect(bkSpread < 0.06)
     }
 
     @MainActor
