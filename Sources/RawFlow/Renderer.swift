@@ -51,7 +51,7 @@ actor Renderer {
         p.contrast = 0
         p.boost = Double(f.boostAmount)
         p.sharpness = 0   // no sharpening unless the user asks for it
-        p.detail = Double(f.detailAmount)
+        p.detail = f.isDetailSupported ? Double(f.detailAmount) : 0.5
         p.luminanceNR = Double(f.luminanceNoiseReductionAmount)
         p.colorNR = Double(f.colorNoiseReductionAmount)
         p.moire = Double(f.moireReductionAmount)
@@ -1008,8 +1008,8 @@ actor Renderer {
         f.neutralTemperature = Float(p.temperature)
         f.neutralTint = Float(p.tint)
         f.boostAmount = Float(p.boost)
-        if f.isSharpnessSupported { f.sharpnessAmount = Float(p.sharpness) }
-        if f.isDetailSupported { f.detailAmount = Float(p.detail) }
+        if f.isSharpnessSupported { f.sharpnessAmount = 0 }
+        if f.isDetailSupported { f.detailAmount = 0.5 }
         if f.isLuminanceNoiseReductionSupported { f.luminanceNoiseReductionAmount = Float(p.luminanceNR) }
         if f.isColorNoiseReductionSupported { f.colorNoiseReductionAmount = Float(p.colorNR) }
         if f.isMoireReductionSupported { f.moireReductionAmount = Float(p.moire) }
@@ -1036,6 +1036,9 @@ actor Renderer {
         }
         if abs(p.texture) > 0.001 || abs(p.clarity) > 0.001 {
             img = HDRPipeline.textureClarity(img, texture: p.texture, clarity: p.clarity)
+        }
+        if p.sharpness > 0.001 {
+            img = HDRPipeline.sharpen(img, amount: p.sharpness, detail: p.detail)
         }
         if !f.isLocalToneMapSupported && p.hdr && p.hdrHeadroom > 0.001 {
             // Luminance-monotonic HDR boost (+0.35 EV base at default 2.0 EV headroom)

@@ -124,6 +124,33 @@ enum HDRPipeline {
         return img
     }
 
+    /// HDR-safe perceptual-luminance unsharp mask sharpening with detail-controlled radius
+    /// and micro-texture weighting (works uniformly on ARW, DNG, and SDR/HDR images).
+    static func sharpen(_ img: CIImage, amount: Double, detail: Double) -> CIImage {
+        let amt = min(1.0, max(0.0, amount))
+        guard amt > 0.001 else { return img }
+        let det = min(1.0, max(0.0, detail))
+        let e = img.extent
+        let scale = max(0.6, Double(max(e.width, e.height)) / 2400.0)
+        // High detail uses a tighter radius (~0.8px) for crisp micro-detail; low detail (~1.7px) emphasizes broader edges.
+        let sigma = (1.7 - det * 0.9) * scale
+        let blurred = img.clampedToExtent()
+            .applyingGaussianBlur(sigma: sigma)
+            .cropped(to: e)
+        let args: [String: Any] = [
+            "amount": Float(amt),
+            "detail": Float(det),
+        ]
+        if let res = try? SharpenKernel.apply(
+            withExtent: e,
+            inputs: [img.clampedToExtent(), blurred],
+            arguments: args
+        ) {
+            return res
+        }
+        return img
+    }
+
     /// Extracts the normalized HDR Gain Map from `(hdr, sdr)` (or uses a pre-extracted Apple ISO Gain Map),
     /// shapes it with `GainMapParams`, and either returns the grayscale mask (`showMask == true`)
     /// or recomposites HDR from `sdr`.
@@ -2459,6 +2486,123 @@ private final class LensCorrectionKernel: CIImageProcessorKernel {
             if (denom > 0.1f) { rgb /= denom; }
         }
         outTex.write(float4(rgb, gSample.a), gid);
+    }
+    """
+}
+
+private struct SharpenUniforms {
+    var amount: Float
+    var detail: Float
+    var dx0: Int32
+    var dy0: Int32
+    var dx1: Int32
+    var dy1: Int32
+}
+
+private final class SharpenKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "sharpen") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inputs, inputs.count >= 2,
+              let inTex = inputs[0].metalTexture,
+              let blurTex = inputs[1].metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = SharpenUniforms(
+            amount: arguments?["amount"] as? Float ?? 0,
+            detail: arguments?["detail"] as? Float ?? 0.5,
+            dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
+            dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
+            dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded())
+        )
+        enc.setComputePipelineState(pso)
+        enc.setTexture(inTex, index: 0)
+        enc.setTexture(blurTex, index: 1)
+        enc.setTexture(outTex, index: 2)
+        enc.setBytes(&u, length: MemoryLayout<SharpenUniforms>.stride, index: 0)
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct SharpenUniforms {
+        float amount;
+        float detail;
+        int dx0; int dy0;
+        int dx1; int dy1;
+    };
+
+    constant float3 kLumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
+
+    inline float linToPerc(float y) {
+        float ay = clamp(y, 0.0f, 1.0f);
+        return ay <= 0.0031308f ? 12.92f * ay : 1.055f * pow(ay, 1.0f / 2.4f) - 0.055f;
+    }
+
+    inline float percToLin(float u) {
+        float au = clamp(u, 0.0f, 1.0f);
+        return au <= 0.04045f ? au / 12.92f : pow((au + 0.055f) / 1.055f, 2.4f);
+    }
+
+    inline uint2 sampleCoord(uint2 gid, int dx, int dy, texture2d<float, access::read> tex) {
+        int2 c = int2(gid) + int2(dx, dy);
+        int2 mx = int2(int(tex.get_width()) - 1, int(tex.get_height()) - 1);
+        return uint2(clamp(c, int2(0), mx));
+    }
+
+    kernel void sharpen(
+        texture2d<float, access::read> inTex [[texture(0)]],
+        texture2d<float, access::read> blurTex [[texture(1)]],
+        texture2d<float, access::write> outTex [[texture(2)]],
+        constant SharpenUniforms& u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        float4 px = inTex.read(sampleCoord(gid, u.dx0, u.dy0, inTex));
+        float3 pos = max(px.rgb, float3(0.0f));
+        float3 sdrLin = min(pos, float3(1.0f));
+        float3 hdrExcess = pos - sdrLin;
+
+        float yOrigLin = max(0.0f, dot(sdrLin, kLumaW));
+        float yOrig = linToPerc(yOrigLin);
+
+        float3 blurRGB = clamp(blurTex.read(sampleCoord(gid, u.dx1, u.dy1, blurTex)).rgb, float3(0.0f), float3(1.0f));
+        float yBlur = linToPerc(max(0.0f, dot(blurRGB, kLumaW)));
+
+        float diff = yOrig - yBlur;
+        // Soft noise-floor threshold so flat skies/shadows don't amplify sensor grain
+        float thr = mix(0.008f, 0.002f, u.detail);
+        float mask = smoothstep(thr, thr + 0.015f, fabs(diff));
+        float gain = u.amount * (1.2f + 1.4f * u.detail);
+        float delta = clamp(diff * gain * mask, -0.22f, 0.22f);
+
+        float yNew = clamp(yOrig + delta, 0.0f, 1.0f);
+        float yNewLin = percToLin(yNew);
+        float scale = yOrigLin > 1e-4f ? clamp(yNewLin / yOrigLin, 0.3f, 2.5f) : 1.0f;
+        float3 outSdr = clamp(sdrLin * scale, float3(0.0f), float3(1.0f));
+        outTex.write(float4(outSdr + hdrExcess, px.a), gid);
     }
     """
 }

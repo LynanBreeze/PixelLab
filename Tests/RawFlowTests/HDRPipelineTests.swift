@@ -1245,4 +1245,34 @@ struct HDRPipelineTests {
         #expect(abs(cpx[0] - 0.4) < 0.01)
         #expect(kpx[0] > cpx[0] && kpx[0] < 1.0)
     }
+
+    @Test("HDRPipeline.sharpen enhances edge contrast with detail control while preserving flat regions and HDR")
+    func sharpenAndDetail() {
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let bg = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let bright = CIImage(color: CIColor(red: 0.65, green: 0.65, blue: 0.65, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 32, y: 0, width: 32, height: 64))
+        let hdrPatch = CIImage(color: CIColor(red: 2.5, green: 2.5, blue: 2.5, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 48, y: 48, width: 12, height: 12))
+        let scene = hdrPatch.composited(over: bright.composited(over: bg)).cropped(to: rect)
+
+        func sample(_ img: CIImage, x: Int, y: Int) -> Float {
+            var px = [Float](repeating: 0, count: 4)
+            ctx.render(img, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return px[0]
+        }
+
+        let sharpLow = HDRPipeline.sharpen(scene, amount: 0.8, detail: 0.1)
+        let sharpHigh = HDRPipeline.sharpen(scene, amount: 0.8, detail: 0.9)
+        // Edge contrast at x=32 increases over original 0.65, and higher detail produces a stronger crisp edge boost
+        let edgeLow = sample(sharpLow, x: 32, y: 20)
+        let edgeHigh = sample(sharpHigh, x: 32, y: 20)
+        #expect(edgeLow > 0.68)
+        #expect(edgeHigh > edgeLow)
+        // Flat region stays untouched and HDR patch > 2.0 is preserved
+        #expect(abs(sample(sharpHigh, x: 10, y: 10) - 0.25) < 0.005)
+        #expect(sample(sharpHigh, x: 54, y: 54) > 2.0)
+    }
 }
