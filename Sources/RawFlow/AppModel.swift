@@ -428,6 +428,7 @@ final class AppModel {
         tabForward = t.rawValue > tab.rawValue
         dropper = nil
         transformTool = .crop
+        if compareOn { compareOn = false }
         if t != .gainMap && showGainMapMask { setShowGainMapMask(false) }
         if t != .heal && visualizeSpots { setVisualizeSpots(false) }
         if t == .mask {
