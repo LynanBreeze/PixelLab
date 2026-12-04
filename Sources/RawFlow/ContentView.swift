@@ -25,6 +25,12 @@ struct ContentView: View {
             DropperOverlay()
             MaskOverlay()
             HealOverlay()
+            if let item = model.primarySelection, model.selection.count == 1, viewer.frame.width > 0 {
+                PhotoOverlays(item: item)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { overlayHeight = $0 }
+                    .padding(.top, 40).padding(.leading, viewer.frame.minX)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
         .coordinateSpace(name: "root")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in lastResize = .now }
@@ -79,13 +85,6 @@ struct ContentView: View {
                 if model.agentOpen {
                     ChatBar().padding(.horizontal, 24).padding(.bottom, 16)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if let item = model.primarySelection, model.selection.count == 1 {
-                    PhotoOverlays(item: item)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { overlayHeight = $0 }
-                        .padding(.top, 40).padding(.leading, 16)
                 }
             }
             .animation(.smooth(duration: 0.3), value: avoidScopes)

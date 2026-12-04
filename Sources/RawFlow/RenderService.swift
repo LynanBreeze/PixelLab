@@ -124,6 +124,7 @@ final class RenderService {
                 }
                 if let r = await Renderer.shared.preview(url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof, gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots, maskOverlayID: sig.maskOverlayID) {
                     item.preview = r.image
+                    item.previewSkip = sig.skip
                     item.histogram = r.histogram
                     if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
                 } else {

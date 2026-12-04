@@ -157,6 +157,8 @@ final class ImageItem: Identifiable {
     var openedParams: Params?
     var thumbnail: NSImage?
     var preview: CGImage?
+    /// The `RenderSkip` flags used to render the current `preview` image.
+    var previewSkip: RenderSkip = []
     var before: CGImage?
     var fullResPreview: CGImage?
     var fullResBefore: CGImage?

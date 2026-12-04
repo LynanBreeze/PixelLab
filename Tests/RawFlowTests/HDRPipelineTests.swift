@@ -1788,4 +1788,27 @@ struct HDRPipelineTests {
         // Tiny drag rejected
         #expect(StraightenLine.compute(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 12, y: 11)) == nil)
     }
+
+    @Test("CropRotate converts outer-corner drags to CCW CoreImage straighten degrees")
+    func cropOuterCornerRotation() {
+        let center = CGPoint(x: 500, y: 400)
+        // Top-right corner at -45° in screen space (y down)
+        let r = 200.0
+        func pt(_ deg: Double) -> CGPoint {
+            CGPoint(x: center.x + r * cos(deg * .pi / 180), y: center.y + r * sin(deg * .pi / 180))
+        }
+        // Dragging top-right corner clockwise (+10° in y-down) -> -10° CoreImage rotation
+        let cw = CropRotate.angle(center: center, start: pt(-45), current: pt(-35), startAngle: 0)
+        #expect(abs(cw - (-10.0)) < 1e-6)
+
+        // Dragging top-right corner counter-clockwise (-6° in y-down) -> +6° CoreImage rotation
+        let ccw = CropRotate.angle(center: center, start: pt(-45), current: pt(-51), startAngle: 2.0)
+        #expect(abs(ccw - 8.0) < 1e-6)
+
+        // Wrap-around across +/-180° (left side) and clamping to [-15, 15]
+        let wrap = CropRotate.angle(center: center, start: pt(175), current: pt(-175), startAngle: 0)
+        #expect(abs(wrap - (-10.0)) < 1e-6)
+        let clamped = CropRotate.angle(center: center, start: pt(-45), current: pt(-65), startAngle: 5.0)
+        #expect(abs(clamped - 15.0) < 1e-6)
+    }
 }

@@ -11,6 +11,8 @@ final class ViewerState {
     var frame: CGRect = .zero
     /// Pixel size of the photo shown, for aspect-fit math.
     var imageSize: CGSize = CGSize(width: 3, height: 2)
+    /// Live interactive rotation preview delta (CCW degrees) while dragging an outer crop corner.
+    var liveRotateDelta: Double = 0
 
     struct PhotoViewState: Equatable {
         var scale: CGFloat
@@ -23,6 +25,7 @@ final class ViewerState {
     func reset() {
         scale = 1
         offset = .zero
+        liveRotateDelta = 0
         if let id = currentPhotoID { savedStates.removeValue(forKey: id) }
     }
 
@@ -38,6 +41,7 @@ final class ViewerState {
         }
         let changed = currentPhotoID != id
         currentPhotoID = id
+        if changed { liveRotateDelta = 0 }
         if let s = newSize, s.width > 0, s.height > 0 { imageSize = s }
         guard changed else { clamp(); return }
         if let id, let state = savedStates[id] {
@@ -341,10 +345,33 @@ struct ZoomedPhoto: View {
             let size = CGSize(width: f.width * viewer.scale, height: f.height * viewer.scale)
             let split = model.compareOn ? viewer.compareSplitInPhoto(viewportSplit: model.compareSplit) : nil
             let zoomed = viewer.scale > 1.01
+            let previewSkipsStraighten = item.previewSkip.contains(.straighten) && !model.perspectiveEditing
+            let liveStraighten = previewSkipsStraighten
+                ? (item.params.straighten + viewer.liveRotateDelta)
+                : 0
+            let liveScale: CGFloat = {
+                guard abs(liveStraighten) > 0.001, size.width > 0, size.height > 0 else { return 1 }
+                let a = abs(liveStraighten) * .pi / 180
+                let c = cos(a), s = sin(a)
+                return max((size.width * c + size.height * s) / size.width,
+                           (size.width * s + size.height * c) / size.height)
+            }()
+            let showRotatedOverflow = previewSkipsStraighten && (model.cropEditing || model.straightenLineEditing)
             PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots, preferFullRes: zoomed)
                 .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
+                .scaleEffect(liveScale)
+                .rotationEffect(.degrees(-liveStraighten))
                 .position(x: viewer.frame.midX + viewer.offset.width, y: viewer.frame.midY + viewer.offset.height)
+                .mask {
+                    if showRotatedOverflow {
+                        Rectangle()
+                            .frame(width: viewer.frame.width, height: viewer.frame.height)
+                            .position(x: viewer.frame.midX, y: viewer.frame.midY)
+                    } else {
+                        Rectangle()
+                    }
+                }
                 .allowsHitTesting(false)
                 .onChange(of: item.preview.map { CGSize(width: $0.width, height: $0.height) }
                           ?? item.thumbnail?.size, initial: true) { _, s in

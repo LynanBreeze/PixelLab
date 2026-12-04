@@ -72,7 +72,7 @@ final class AppModel {
         return primarySelection?.params.masks.first { $0.id == id }
     }
     var renderSkip: RenderSkip {
-        perspectiveEditing ? [.crop, .straighten] : (cropEditing || straightenLineEditing) ? [.crop] : []
+        transformEditing ? [.crop, .straighten] : []
     }
 
     /// Eyedropper mode; nil = off.
