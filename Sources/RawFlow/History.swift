@@ -100,6 +100,8 @@ enum HistoryDescriber {
         if diff(old.defringeRadius, new.defringeRadius) {
             add(.detail, L("去边半径"), posPct(new.defringeRadius), "sparkle")
         }
+        if diff(old.caRed, new.caRed) { add(.detail, L("红/青色差"), pct(new.caRed), "camera.filters") }
+        if diff(old.caBlue, new.caBlue) { add(.detail, L("蓝/黄色差"), pct(new.caBlue), "camera.filters") }
         if diff(old.grainAmount, new.grainAmount) { add(.detail, L("颗粒数量"), posPct(new.grainAmount), "circle.grid.3x3") }
         if diff(old.grainSize, new.grainSize) { add(.detail, L("颗粒大小"), posPct(new.grainSize), "circle.grid.3x3") }
         if diff(old.grainRoughness, new.grainRoughness) { add(.detail, L("颗粒粗糙度"), posPct(new.grainRoughness), "circle.grid.3x3") }
@@ -110,6 +112,9 @@ enum HistoryDescriber {
         // Transform
         if old.lensCorrection != new.lensCorrection {
             add(.transform, L("镜头校正"), new.lensCorrection ? L("开启") : L("关闭"), "camera.aperture")
+        }
+        if diff(old.distortion, new.distortion) {
+            add(.transform, L("畸变"), pct(new.distortion), "camera.aperture")
         }
         if old.quarterTurns != new.quarterTurns {
             let deg = ((new.quarterTurns % 4) + 4) % 4 * 90

@@ -19,10 +19,11 @@ enum AgentRunner {
         ("defringeGreen", \.defringeGreen, 0...1),
         ("defringeGreenHueLo", \.defringeGreenHueLo, 40...200), ("defringeGreenHueHi", \.defringeGreenHueHi, 40...200),
         ("defringeRadius", \.defringeRadius, 0...1),
+        ("caRed", \.caRed, -1...1), ("caBlue", \.caBlue, -1...1),
         ("grainAmount", \.grainAmount, 0...1), ("grainSize", \.grainSize, 0...1),
         ("grainRoughness", \.grainRoughness, 0...1),
         ("texture", \.texture, -1...1), ("clarity", \.clarity, -1...1), ("dehaze", \.dehaze, -1...1),
-        ("straighten", \.straighten, -15...15), ("vignette", \.vignette, -1...1),
+        ("straighten", \.straighten, -15...15), ("distortion", \.distortion, -1...1), ("vignette", \.vignette, -1...1),
     ]
     static let channels = ["rgb", "red", "green", "blue"]
     static let hues = ["red", "yellow", "green", "cyan", "blue", "magenta"]

@@ -24,6 +24,7 @@ xcrun actool Icon/RawFlow.icon --compile $ICON --platform macosx --minimum-deplo
 cp $ICON/{Assets.car,RawFlow.icns} $APP/Contents/Resources/
 cp Resources/agent-skill.md $APP/Contents/Resources/
 cp -R Resources/*.lproj $APP/Contents/Resources/
+[ -d Resources/lensfun ] && cp -R Resources/lensfun $APP/Contents/Resources/
 [ -z "$PUBLIC" ] && [ -f Resources/agent.sealed ] && cp Resources/agent.sealed $APP/Contents/Resources/
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 1" $APP/Contents/Info.plist 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSHumanReadableCopyright string 'PixelLab'" $APP/Contents/Info.plist 2>/dev/null || true

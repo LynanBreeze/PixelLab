@@ -98,6 +98,32 @@ enum HDRPipeline {
         return img
     }
 
+    /// Applies Lensfun optical correction (distortion, transverse chromatic aberration, vignetting)
+    /// and manual radial R/B alignment in a single linear-space Metal pass.
+    static func applyLensCorrection(_ img: CIImage, lens: LensCorrectionParams?,
+                                    caRed: Double, caBlue: Double, distortion: Double = 0) -> CIImage {
+        let hasCA = abs(caRed) > 1e-4 || abs(caBlue) > 1e-4 || abs(distortion) > 1e-4
+        let hasLens = lens != nil && (lens!.distModel != .none || lens!.tcaModel != .none || lens!.hasVignetting)
+        guard hasCA || hasLens else { return img }
+        let e = img.extent
+        let p = lens ?? LensCorrectionParams()
+        let args: [String: Any] = [
+            "params": p,
+            "caRed": Float(caRed),
+            "caBlue": Float(caBlue),
+            "distortion": Float(distortion),
+            "fullExtent": e,
+        ]
+        if let res = try? LensCorrectionKernel.apply(
+            withExtent: e,
+            inputs: [img.clampedToExtent()],
+            arguments: args
+        ) {
+            return res
+        }
+        return img
+    }
+
     /// Extracts the normalized HDR Gain Map from `(hdr, sdr)` (or uses a pre-extracted Apple ISO Gain Map),
     /// shapes it with `GainMapParams`, and either returns the grayscale mask (`showMask == true`)
     /// or recomposites HDR from `sdr`.
@@ -2260,6 +2286,179 @@ private final class TextureClarityKernel: CIImageProcessorKernel {
         // Softly keep SDR channels in [0, 1] while preserving HDR excess linearly
         outSdr = clamp(outSdr, float3(0.0f), float3(1.0f));
         outTex.write(float4(outSdr + hdrExcess, px.a), gid);
+    }
+    """
+}
+
+private struct LensCorrectionUniforms {
+    var cx: Float
+    var cy: Float
+    var ox: Float
+    var oy: Float
+    var invHalfH: Float
+    var invHalfDiag: Float
+    var cropRatio: Float
+    var distModel: Int32
+    var distA: Float
+    var distB: Float
+    var distC: Float
+    var tcaModel: Int32
+    var br: Float
+    var cr: Float
+    var vr: Float
+    var bb: Float
+    var cb: Float
+    var vb: Float
+    var hasVignetting: Int32
+    var vk1: Float
+    var vk2: Float
+    var vk3: Float
+    var caRed: Float
+    var caBlue: Float
+    var distortion: Float
+}
+
+private final class LensCorrectionKernel: CIImageProcessorKernel {
+    private static let pipelineState: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "lensCorrection") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect {
+        let full = (arguments?["fullExtent"] as? CGRect) ?? outputRect
+        let pad = max(64.0, max(full.width, full.height) * 0.08)
+        return outputRect.insetBy(dx: -pad, dy: -pad).intersection(full)
+    }
+
+    override class func process(with inputs: [CIImageProcessorInput]?,
+                                arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso = pipelineState,
+              let inp = inputs?.first,
+              let inTex = inp.metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        let p = arguments?["params"] as? LensCorrectionParams ?? LensCorrectionParams()
+        let full = arguments?["fullExtent"] as? CGRect ?? output.region
+        let caRed = arguments?["caRed"] as? Float ?? 0
+        let caBlue = arguments?["caBlue"] as? Float ?? 0
+        let distortion = arguments?["distortion"] as? Float ?? 0
+        let halfH = max(1.0, Float(min(full.width, full.height) * 0.5))
+        let halfDiag = max(1.0, Float(hypot(full.width, full.height) * 0.5))
+
+        var u = LensCorrectionUniforms(
+            cx: Float(full.midX - inp.region.minX),
+            cy: Float(inp.region.maxY - full.midY),
+            ox: Float(output.region.minX - inp.region.minX),
+            oy: Float(inp.region.maxY - output.region.maxY),
+            invHalfH: 1.0 / halfH,
+            invHalfDiag: 1.0 / halfDiag,
+            cropRatio: Float(p.cropRatio),
+            distModel: p.distModel.rawValue,
+            distA: Float(p.distA), distB: Float(p.distB), distC: Float(p.distC),
+            tcaModel: p.tcaModel.rawValue,
+            br: Float(p.br), cr: Float(p.cr), vr: Float(p.vr),
+            bb: Float(p.bb), cb: Float(p.cb), vb: Float(p.vb),
+            hasVignetting: p.hasVignetting ? 1 : 0,
+            vk1: Float(p.vk1), vk2: Float(p.vk2), vk3: Float(p.vk3),
+            caRed: caRed, caBlue: caBlue, distortion: distortion
+        )
+        enc.setComputePipelineState(pso)
+        enc.setTexture(inTex, index: 0)
+        enc.setTexture(outTex, index: 1)
+        enc.setBytes(&u, length: MemoryLayout<LensCorrectionUniforms>.stride, index: 0)
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct LensCorrectionUniforms {
+        float cx; float cy;
+        float ox; float oy;
+        float invHalfH;
+        float invHalfDiag;
+        float cropRatio;
+        int distModel;
+        float distA; float distB; float distC;
+        int tcaModel;
+        float br; float cr; float vr;
+        float bb; float cb; float vb;
+        int hasVignetting;
+        float vk1; float vk2; float vk3;
+        float caRed; float caBlue;
+        float distortion;
+    };
+
+    kernel void lensCorrection(
+        texture2d<float, access::sample> inTex [[texture(0)]],
+        texture2d<float, access::write> outTex [[texture(1)]],
+        constant LensCorrectionUniforms& u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+
+        float2 pxPos = float2(u.ox + float(gid.x) + 0.5f, u.oy + float(gid.y) + 0.5f);
+        float2 center = float2(u.cx, u.cy);
+        float2 d = pxPos - center;
+        float r = length(d) * u.invHalfH * u.cropRatio;
+        float r2 = r * r;
+
+        float kDist = 1.0f;
+        if (u.distModel == 1) {
+            kDist = u.distA * r2 + (1.0f - u.distA);
+        } else if (u.distModel == 2) {
+            kDist = 1.0f + u.distA * r2 + u.distB * r2 * r2;
+        } else if (u.distModel == 3) {
+            kDist = u.distA * r2 * r + u.distB * r2 + u.distC * r + (1.0f - u.distA - u.distB - u.distC);
+        }
+        kDist *= (1.0f - u.distortion * 0.12f * (r2 - 1.0f));
+
+        float rDist = r * kDist;
+        float rDist2 = rDist * rDist;
+        float kr = 1.0f, kb = 1.0f;
+        if (u.tcaModel == 1) {
+            kr = u.vr;
+            kb = u.vb;
+        } else if (u.tcaModel == 2) {
+            kr = u.br * rDist2 + u.cr * rDist + u.vr;
+            kb = u.bb * rDist2 + u.cb * rDist + u.vb;
+        }
+        kr *= (1.0f + u.caRed * 0.005f);
+        kb *= (1.0f + u.caBlue * 0.005f);
+
+        float2 invTex = 1.0f / float2(float(inTex.get_width()), float(inTex.get_height()));
+        float2 posG = (center + d * kDist) * invTex;
+        float2 posR = (center + d * (kDist * kr)) * invTex;
+        float2 posB = (center + d * (kDist * kb)) * invTex;
+
+        float4 gSample = inTex.sample(s, posG);
+        float rVal = inTex.sample(s, posR).r;
+        float bVal = inTex.sample(s, posB).b;
+        float3 rgb = float3(rVal, gSample.g, bVal);
+
+        if (u.hasVignetting != 0) {
+            float rVig = length(d) * u.invHalfDiag * u.cropRatio;
+            float rV2 = rVig * rVig;
+            float rV4 = rV2 * rV2;
+            float denom = 1.0f + u.vk1 * rV2 + u.vk2 * rV4 + u.vk3 * rV4 * rV2;
+            if (denom > 0.1f) { rgb /= denom; }
+        }
+        outTex.write(float4(rgb, gSample.a), gid);
     }
     """
 }

@@ -70,6 +70,9 @@ struct Params: Equatable, Sendable, Codable {
     var defringeGreenHueLo = 75.0
     var defringeGreenHueHi = 175.0
     var defringeRadius = 0.4
+    /// Manual lateral chromatic aberration radial alignment (-1…1).
+    var caRed = 0.0
+    var caBlue = 0.0
     var grainAmount = 0.0
     var grainSize = 0.3
     var grainRoughness = 0.5
@@ -82,6 +85,8 @@ struct Params: Equatable, Sendable, Codable {
     var dehaze = 0.0
     // 变换
     var lensCorrection = true
+    /// Manual radial distortion adjustment (-1…1).
+    var distortion = 0.0
     var quarterTurns = 0
     var flipH = false
     var straighten = 0.0
@@ -127,6 +132,7 @@ final class ImageItem: Identifiable {
     var fullResPreview: CGImage?
     var fullResBefore: CGImage?
     var fullResLoading = false
+    var lensProfileName: String?
     var state: ProcessState = .idle
     var histogram: Histogram?
     var templates: [String: CGImage] = [:]

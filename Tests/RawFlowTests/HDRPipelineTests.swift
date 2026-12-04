@@ -1190,4 +1190,59 @@ struct HDRPipelineTests {
         #expect(itemA.fullResBefore == nil)
         RenderService.shared.setZoomed(nil, zoomed: false, compareOn: false)
     }
+
+    @Test("LensfunDB matches EXIF lens profile and HDRPipeline.applyLensCorrection aligns radial R/B channels")
+    func lensfunAndRadialChromaticAberration() throws {
+        let matched = try #require(LensfunDB.shared.match(
+            cameraMake: "SONY",
+            cameraModel: "ILCE-7CM2",
+            lensModel: "FE 20-70mm F4 G",
+            focalLength: 20.0,
+            aperture: 6.3
+        ))
+        #expect(matched.lensName.contains("20-70mm"))
+        #expect(matched.distModel == .ptlens)
+        #expect(matched.tcaModel == .poly3)
+        #expect(abs(matched.vr - 1.0001485) < 1e-5)
+        #expect(matched.hasVignetting == true)
+
+        // Create a 200x200 image with a white vertical line at x = 180 whose red channel is shifted +1px outward (x = 181).
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let rect = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let bg = CIImage(color: CIColor(red: 0, green: 0, blue: 0, colorSpace: HDRPipeline.workingSpace)!).cropped(to: rect)
+        let greenBlueLine = CIImage(color: CIColor(red: 0, green: 1, blue: 1, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 180, y: 0, width: 1, height: 200))
+        let redShiftedLine = CIImage(color: CIColor(red: 1, green: 0, blue: 0, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 181, y: 0, width: 1, height: 200))
+        let scene = bg
+            .composited(over: greenBlueLine)
+            .composited(over: redShiftedLine)
+        // Use additionCompositing so R + GB = white where overlapping, and separate at x=180 / x=181
+        let additive = redShiftedLine.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: greenBlueLine.composited(over: bg)]).cropped(to: rect)
+        _ = scene
+
+        // Radial distance at x=180 (center=100, dx=80): +1px outward corresponds to kr ≈ 81/80 = 1.0125 => caRed = +2.5?
+        // With caRed = 1.0 (+0.5% = 0.005 * 80 = +0.4px), red at x=180 increases significantly.
+        var tca = LensCorrectionParams()
+        tca.tcaModel = .linear
+        tca.vr = 1.0125
+        tca.vb = 1.0
+        let corrected = HDRPipeline.applyLensCorrection(additive, lens: tca, caRed: 0, caBlue: 0)
+        var px = [Float](repeating: 0, count: 4)
+        ctx.render(corrected, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 180, y: 100, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(px[0] > 0.7 && px[1] > 0.7 && px[2] > 0.7)
+
+        // Vignetting on a 3:2 frame must brighten smoothly all the way to the corner (half-diagonal r=1)
+        let flat = CIImage(color: CIColor(red: 0.4, green: 0.4, blue: 0.4, colorSpace: HDRPipeline.workingSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let vigOut = HDRPipeline.applyLensCorrection(flat, lens: matched, caRed: 0, caBlue: 0)
+        var cpx = [Float](repeating: 0, count: 4), kpx = [Float](repeating: 0, count: 4)
+        ctx.render(vigOut, toBitmap: &cpx, rowBytes: 16, bounds: CGRect(x: 150, y: 100, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        ctx.render(vigOut, toBitmap: &kpx, rowBytes: 16, bounds: CGRect(x: 2, y: 2, width: 1, height: 1),
+                   format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        #expect(abs(cpx[0] - 0.4) < 0.01)
+        #expect(kpx[0] > cpx[0] && kpx[0] < 1.0)
+    }
 }

@@ -119,12 +119,15 @@ struct ToolPanel: View {
                 SliderRow(L("摩尔纹"), \.moire, 0...1, fmt: "%.2f", centered: false)
                 SectionHeader(title: L("去边"), icon: "camera.filters", dropper: .defringe) {
                     model.resetGroup([
+                        \.caRed, \.caBlue,
                         \.defringePurple, \.defringePurpleHueLo, \.defringePurpleHueHi,
                         \.defringeGreen, \.defringeGreenHueLo, \.defringeGreenHueHi,
                         \.defringeRadius,
                     ])
                 }
                 .padding(.top, 10)
+                SliderRow(L("红/青色差"), \.caRed, -1...1)
+                SliderRow(L("蓝/黄色差"), \.caBlue, -1...1)
                 SliderRow(L("去紫边"), \.defringePurple, 0...1, fmt: "%.2f", centered: false)
                 HueRangeSlider(label: L("紫边色度"), loKey: \.defringePurpleHueLo, hiKey: \.defringePurpleHueHi, domain: 200...360)
                 SliderRow(L("去绿边"), \.defringeGreen, 0...1, fmt: "%.2f", centered: false)
@@ -378,6 +381,12 @@ struct TransformControls: View {
             .padding(.top, 10)
             PerspectiveControls()
             Toggle(L("镜头校正"), isOn: lens).toggleStyle(.switch)
+            if let name = model.primarySelection?.lensProfileName, model.primarySelection?.params.lensCorrection == true {
+                Text("Lensfun · \(name)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            SliderRow(L("畸变"), \.distortion, -1...1)
 
             SectionHeader(title: L("暗角"), icon: "circle.dashed") { model.resetGroup([\.vignette]) }
                 .padding(.top, 10)
