@@ -12,74 +12,81 @@ struct SideRail: View {
 
     var body: some View {
         @Bindable var model = model
-        GlassEffectContainer(spacing: 12) {
-            VStack(spacing: 12) {
-                group {
-                    button("square.and.arrow.up", help: L("导出与分享"), on: false) { openWindow(id: "export") }
-                }
+        GeometryReader { geo in
+            let hdrOn = model.primarySelection?.params.hdr == true
+            let metrics = RailMetrics.fit(height: geo.size.height, buttonCount: hdrOn ? 19 : 18)
+            GlassEffectContainer(spacing: metrics.groupSpacing) {
+                VStack(spacing: metrics.groupSpacing) {
+                    group(metrics) {
+                        button("square.and.arrow.up", help: L("导出与分享"), on: false, metrics: metrics) { openWindow(id: "export") }
+                    }
 
-                group {
-                    ForEach(ToolTab.allCases) { item($0) }
-                    Divider().frame(width: 24).padding(.vertical, 1)
-                    button(model.panelCollapsed ? "sidebar.trailing" : "sidebar.right",
-                           help: model.panelCollapsed ? L("显示调参面板") : L("收起调参面板"),
-                           on: !model.panelCollapsed) {
-                        withAnimation(.smooth(duration: 0.35)) { model.panelCollapsed.toggle() }
-                    }
-                }
-
-                group {
-                    button("arrow.uturn.backward", help: L("撤销 ⌘Z"), on: false) { model.undo() }
-                        .disabled(!model.canUndo)
-                    button("arrow.uturn.forward", help: L("重做 ⇧⌘Z"), on: false) { model.redo() }
-                        .disabled(!model.canRedo)
-                    button("clock.arrow.circlepath", help: L("历史记录 ⇧⌘H"), on: model.showHistory) {
-                        model.showHistory.toggle()
-                    }
-                    .disabled(model.primarySelection == nil)
-                    .popover(isPresented: $model.showHistory, arrowEdge: .leading) {
-                        HistoryPopoverView().environment(model)
-                    }
-                    Divider().frame(width: 24).padding(.vertical, 1)
-                    button("arrow.counterclockwise", help: L("重置调整"), on: false) {
-                        showResetConfirm = true
-                    }
-                    .disabled(!model.canResetSelected)
-                }
-
-                group {
-                    button("info.circle", help: model.showInfo ? L("隐藏图像信息") : L("显示图像信息"), on: model.showInfo) {
-                        model.showInfo.toggle()
-                    }
-                    button("waveform.path.ecg.rectangle", help: model.showScopes ? L("隐藏示波器") : L("显示示波器"), on: model.showScopes) {
-                        model.showScopes.toggle()
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                group {
-                    button("rectangle.split.2x1", help: L("调整前后对比"), on: model.compareOn) {
-                        withAnimation(.smooth) { model.compareOn.toggle() }
-                    }
-                    if model.primarySelection?.params.hdr == true {
-                        button(model.sdrProof ? "sun.min.fill" : "sun.min",
-                               help: L("SDR 兼容预览（模拟 iOS 低电量模式或非 HDR 应用） ⌥⌘H"),
-                               on: model.sdrProof) {
-                            withAnimation(.smooth(duration: 0.2)) { model.toggleSDRProof() }
+                    group(metrics) {
+                        ForEach(ToolTab.allCases) { item($0, metrics: metrics) }
+                        Divider().frame(width: metrics.dividerWidth).padding(.vertical, 1)
+                        button(model.panelCollapsed ? "sidebar.trailing" : "sidebar.right",
+                               help: model.panelCollapsed ? L("显示调参面板") : L("收起调参面板"),
+                               on: !model.panelCollapsed, metrics: metrics) {
+                            withAnimation(.smooth(duration: 0.35)) { model.panelCollapsed.toggle() }
                         }
                     }
-                }
 
-                group {
-                    button("sparkles", help: model.agentOpen ? L("关闭 AI 对话") : L("打开 AI 对话"), on: model.agentOpen) {
-                        withAnimation(.smooth(duration: 0.3)) { model.agentOpen.toggle() }
+                    group(metrics) {
+                        button("arrow.uturn.backward", help: L("撤销 ⌘Z"), on: false, metrics: metrics) { model.undo() }
+                            .disabled(!model.canUndo)
+                        button("arrow.uturn.forward", help: L("重做 ⇧⌘Z"), on: false, metrics: metrics) { model.redo() }
+                            .disabled(!model.canRedo)
+                        button("clock.arrow.circlepath", help: L("历史记录 ⇧⌘H"), on: model.showHistory, metrics: metrics) {
+                            model.showHistory.toggle()
+                        }
+                        .disabled(model.primarySelection == nil)
+                        .popover(isPresented: $model.showHistory, arrowEdge: .leading) {
+                            HistoryPopoverView().environment(model)
+                        }
+                        Divider().frame(width: metrics.dividerWidth).padding(.vertical, 1)
+                        button("arrow.counterclockwise", help: L("重置调整"), on: false, metrics: metrics) {
+                            showResetConfirm = true
+                        }
+                        .disabled(!model.canResetSelected)
                     }
-                    button("gearshape", help: L("设置 ⌘,"), on: false) { openWindow(id: "settings") }
+
+                    group(metrics) {
+                        button("info.circle", help: model.showInfo ? L("隐藏图像信息") : L("显示图像信息"), on: model.showInfo, metrics: metrics) {
+                            model.showInfo.toggle()
+                        }
+                        button("waveform.path.ecg.rectangle", help: model.showScopes ? L("隐藏示波器") : L("显示示波器"), on: model.showScopes, metrics: metrics) {
+                            model.showScopes.toggle()
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+
+                    group(metrics) {
+                        button("rectangle.split.2x1", help: L("调整前后对比"), on: model.compareOn, metrics: metrics) {
+                            withAnimation(.smooth) { model.compareOn.toggle() }
+                        }
+                        if hdrOn {
+                            button(model.sdrProof ? "sun.min.fill" : "sun.min",
+                                   help: L("SDR 兼容预览（模拟 iOS 低电量模式或非 HDR 应用） ⌥⌘H"),
+                                   on: model.sdrProof, metrics: metrics) {
+                                withAnimation(.smooth(duration: 0.2)) { model.toggleSDRProof() }
+                            }
+                        }
+                    }
+
+                    group(metrics) {
+                        button("sparkles", help: model.agentOpen ? L("关闭 AI 对话") : L("打开 AI 对话"), on: model.agentOpen, metrics: metrics) {
+                            withAnimation(.smooth(duration: 0.3)) { model.agentOpen.toggle() }
+                        }
+                        button("gearshape", help: L("设置 ⌘,"), on: false, metrics: metrics) { openWindow(id: "settings") }
+                    }
                 }
+                .padding(.vertical, metrics.outerPadding)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(.vertical, 12)
+        .frame(width: 48)
+        .frame(maxHeight: .infinity)
         .onChange(of: model.exportRequested) { _, v in
             if v { openWindow(id: "export"); model.exportRequested = false }
         }
@@ -129,21 +136,53 @@ struct SideRail: View {
         }
     }
 
-    func group<C: View>(@ViewBuilder _ c: () -> C) -> some View {
-        VStack(spacing: 4) { c() }
-            .padding(4)
+    private struct RailMetrics {
+        let buttonSize: CGFloat
+        let iconSize: CGFloat
+        let itemSpacing: CGFloat
+        let groupPadding: CGFloat
+        let groupSpacing: CGFloat
+        let outerPadding: CGFloat
+        let dividerWidth: CGFloat
+
+        static func fit(height: CGFloat, buttonCount: Int) -> RailMetrics {
+            let outer: CGFloat = height < 760 ? 8 : 12
+            let groupPad: CGFloat = height < 860 ? 3 : 4
+            let groupSp: CGFloat = height < 800 ? 6 : (height < 920 ? 8 : 12)
+            let itemSp: CGFloat = height < 800 ? 1 : (height < 920 ? 2 : 4)
+            // 6 capsule groups, 2 dividers (~3pt each), (buttonCount - 6) internal gaps + 2 extra divider gaps
+            let internalGaps = CGFloat(max(0, buttonCount - 6) + 2)
+            let fixedOverhead = outer * 2 + 6 * (groupPad * 2) + 5 * groupSp + internalGaps * itemSp + 6
+            let rawBtn = floor((max(300, height) - fixedOverhead) / CGFloat(max(1, buttonCount)))
+            let btn = min(40, max(24, rawBtn))
+            let icon = btn >= 36 ? 15 : (btn >= 30 ? 14 : 13)
+            return RailMetrics(
+                buttonSize: btn,
+                iconSize: CGFloat(icon),
+                itemSpacing: itemSp,
+                groupPadding: groupPad,
+                groupSpacing: groupSp,
+                outerPadding: outer,
+                dividerWidth: max(18, btn * 0.6)
+            )
+        }
+    }
+
+    private func group<C: View>(_ m: RailMetrics, @ViewBuilder _ c: () -> C) -> some View {
+        VStack(spacing: m.itemSpacing) { c() }
+            .padding(m.groupPadding)
             .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     /// Adjustment tabs can't be picked while the panel is hidden.
-    func item(_ t: ToolTab) -> some View {
+    private func item(_ t: ToolTab, metrics m: RailMetrics) -> some View {
         let locked = model.panelCollapsed
         let selected = model.tab == t && !model.panelCollapsed
         return Button {
             model.switchTab(t)
         } label: {
-            Image(systemName: t.icon).font(.system(size: 15))
-            .frame(width: 40, height: 40)
+            Image(systemName: t.icon).font(.system(size: m.iconSize))
+            .frame(width: m.buttonSize, height: m.buttonSize)
             .background {
                 if selected {
                     Circle().fill(.white.opacity(0.18))
@@ -158,10 +197,10 @@ struct SideRail: View {
         .help(locked ? L("先显示调参面板") : t.label)
     }
 
-    func button(_ icon: String, help: String, on: Bool, action: @escaping () -> Void) -> some View {
+    private func button(_ icon: String, help: String, on: Bool, metrics m: RailMetrics, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 15))
-                .frame(width: 40, height: 40)
+            Image(systemName: icon).font(.system(size: m.iconSize))
+                .frame(width: m.buttonSize, height: m.buttonSize)
                 .background {
                     if on { Circle().fill(.white.opacity(0.12)) }
                 }

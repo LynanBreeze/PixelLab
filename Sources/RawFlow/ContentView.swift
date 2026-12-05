@@ -7,6 +7,8 @@ struct ContentView: View {
     @State private var lastResize = Date.distantPast
     @AppStorage("scope.kinds") private var scopeKinds = "waveform,vectorscope"
 
+    private let titleBarHeight: CGFloat = 36
+
     /// With a waveform or parade open the photo moves down out of its way.
     var avoidScopes: Bool {
         model.showScopes && model.selection.count == 1
@@ -16,7 +18,52 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(white: 0.12), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
-            WindowChrome().frame(height: 30).frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(edges: .top)
+
+            VStack(spacing: 0) {
+                titleBar
+                Divider().opacity(0.35)
+                workspace
+            }
+            .ignoresSafeArea(edges: .top)
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in lastResize = .now }
+        .onAppear { model.installKeys(); model.restoreLibrary() }
+        .onChange(of: model.renderSkip) { _, skip in
+            RenderService.shared.skip = skip
+            withAnimation(.smooth) { viewer.reset() }
+            RenderService.shared.render(model.selectedItems)
+        }
+    }
+
+    /// Dedicated top titlebar strip for window dragging, double-click fill/restore,
+    /// and the sidebar toggle beside the macOS traffic lights.
+    var titleBar: some View {
+        ZStack {
+            WindowChrome()
+            HStack(spacing: 8) {
+                libraryToggle
+                Spacer()
+            }
+            .padding(.leading, 78)
+            .padding(.trailing, 12)
+
+            if let item = model.primarySelection, model.selection.count == 1 {
+                Text(item.url.lastPathComponent)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 130)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(height: titleBarHeight)
+        .frame(maxWidth: .infinity)
+    }
+
+    var workspace: some View {
+        ZStack {
             ZoomedPhoto()
             layout
             CropOverlay()
@@ -28,21 +75,14 @@ struct ContentView: View {
             if let item = model.primarySelection, model.selection.count == 1, viewer.frame.width > 0 {
                 PhotoOverlays(item: item)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { overlayHeight = $0 }
-                    .padding(.top, 40).padding(.leading, viewer.frame.minX)
+                    .padding(.top, 10).padding(.leading, viewer.frame.minX)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .coordinateSpace(name: "root")
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in lastResize = .now }
-        .onAppear { model.installKeys(); model.restoreLibrary() }
-        .onChange(of: model.renderSkip) { _, skip in
-            RenderService.shared.skip = skip
-            withAnimation(.smooth) { viewer.reset() }
-            RenderService.shared.render(model.selectedItems)
-        }
-        .overlay(alignment: .topLeading) { libraryToggle }
         .environment(viewer)
-        .ignoresSafeArea(edges: .top)
     }
 
     /// Sits beside the traffic lights, like the sidebar button in Finder.
@@ -51,13 +91,12 @@ struct ContentView: View {
             withAnimation(.smooth(duration: 0.3)) { model.libraryCollapsed.toggle() }
         } label: {
             Image(systemName: "sidebar.left").font(.system(size: 13))
-                .frame(width: 30, height: 26).contentShape(Rectangle())
+                .frame(width: 30, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(model.libraryCollapsed ? .primary : .secondary)
         .glassEffect(.regular.interactive(), in: .capsule)
         .help(model.libraryCollapsed ? L("显示图库") : L("隐藏图库"))
-        .padding(.leading, 82).padding(.top, 3)
     }
 
     var layout: some View {
@@ -82,8 +121,8 @@ struct ContentView: View {
                         let backingScale = NSApp?.keyWindow?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
                         RenderService.shared.updateViewportSize(r.size, backingScale: backingScale, items: model.selectedItems)
                     }
-                    .padding(.top, avoidScopes ? max(36, overlayHeight + 32) : 36).padding(.horizontal, 16)
-                    .padding(.bottom, model.agentOpen ? 96 : 36)
+                    .padding(.top, avoidScopes ? max(12, overlayHeight + 16) : 12).padding(.horizontal, 16)
+                    .padding(.bottom, model.agentOpen ? 96 : 16)
                 if let stage = model.primarySelection?.renderStage {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
@@ -106,7 +145,7 @@ struct ContentView: View {
             .animation(.smooth(duration: 0.3), value: avoidScopes)
             .overlay(alignment: .top) { DropperBar().padding(.top, 14) }
             .animation(.smooth(duration: 0.3), value: model.dropperGroup)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 10) {
                 if !model.panelCollapsed {
@@ -117,5 +156,6 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

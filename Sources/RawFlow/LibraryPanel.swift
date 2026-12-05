@@ -29,7 +29,7 @@ struct LibraryPanel: View {
                     FilterButton()
                 }
             }
-            .padding(.horizontal, 12).padding(.top, 40).padding(.bottom, 8)
+            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8)
 
             if model.images.isEmpty {
                 ContentUnavailableView {
