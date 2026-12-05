@@ -887,6 +887,39 @@ struct HDRPipelineTests {
         let dustSignal = sampleAt(viz, x: 48, yTopDown: 32)
         let cleanSignal = sampleAt(viz, x: 16, yTopDown: 32)
         #expect(dustSignal > cleanSignal + 0.2)
+
+        // Subtle, large soft dust blob on a bright blue sky (only ~2% darker, radius ~14px on 256×256)
+        // must also stand out clearly in multi-scale Visualize Spots and scale with sensitivity.
+        let sw = 256, sh = 256
+        var skyPx = [Float](repeating: 0, count: sw * sh * 4)
+        for y in 0..<sh {
+            for x in 0..<sw {
+                let grad = Float(y) / Float(sh - 1) * 0.08
+                let d = hypot(Double(x - 160), Double(y - 128))
+                let blob = Float(exp(-(d * d) / (2.0 * 9.0 * 9.0))) * 0.045
+                let r = max(0, 0.14 + grad * 0.5 - blob * 0.5)
+                let g = max(0, 0.42 + grad * 0.8 - blob * 0.9)
+                let b = max(0, 0.86 + grad * 0.6 - blob * 1.4)
+                let i = (y * sw + x) * 4
+                skyPx[i] = r; skyPx[i + 1] = g; skyPx[i + 2] = b; skyPx[i + 3] = 1.0
+            }
+        }
+        let skyImg = CIImage(bitmapData: skyPx.withUnsafeBytes { Data($0) }, bytesPerRow: sw * 16,
+                             size: CGSize(width: sw, height: sh), format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+        func sampleSky(_ ci: CIImage, x: Int, yTopDown: Int) -> Float {
+            let ciY = sh - 1 - yTopDown
+            var out = [Float](repeating: 0, count: 4)
+            ctx.render(ci, toBitmap: &out, rowBytes: 16, bounds: CGRect(x: x, y: ciY, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: HDRPipeline.workingSpace)
+            return out[0]
+        }
+        let skyVizDefault = HDRPipeline.visualizeSpots(skyImg, sensitivity: 0.70)
+        let skyVizLow = HDRPipeline.visualizeSpots(skyImg, sensitivity: 0.15)
+        let blobDefault = sampleSky(skyVizDefault, x: 160, yTopDown: 128)
+        let cleanSky = sampleSky(skyVizDefault, x: 64, yTopDown: 128)
+        let blobLow = sampleSky(skyVizLow, x: 160, yTopDown: 128)
+        #expect(blobDefault > cleanSky + 0.15)
+        #expect(blobDefault > blobLow + 0.05)
     }
 
     @Test("Lightroom-style MaskPipeline applies linear, radial, brush, luminance, color, invert, and rubylith overlay")

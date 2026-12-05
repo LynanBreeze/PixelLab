@@ -349,6 +349,7 @@
 "羽化" = "Feather";
 "不透明度" = "Opacity";
 "显尘视图" = "Visualize Spots";
+"显尘灵敏度" = "Spot Sensitivity";
 "显示标记" = "Show Pins";
 "已修补 %d 处" = "%d spots healed";
 "删除选中" = "Delete Selected";

@@ -43,6 +43,7 @@ final class RenderService {
         let sdrProof: Bool
         let showGainMapMask: Bool
         let visualizeSpots: Bool
+        let visualizeSpotsSensitivity: Double
         let maskOverlayID: UUID?
     }
 
@@ -53,6 +54,7 @@ final class RenderService {
             sdrProof: sdrProof,
             showGainMapMask: showGainMapMask,
             visualizeSpots: visualizeSpots,
+            visualizeSpotsSensitivity: visualizeSpots ? visualizeSpotsSensitivity : 0,
             maskOverlayID: maskOverlayID
         )
     }
@@ -64,6 +66,8 @@ final class RenderService {
     var showGainMapMask = false
     /// When true, previews render a high-contrast dust/spot visualization view.
     var visualizeSpots = false
+    /// Sensitivity [0, 1] for Visualize Spots contrast & noise floor.
+    var visualizeSpotsSensitivity: Double = 0.70
     /// When non-nil, previews composite a red rubylith overlay for the given mask layer.
     var maskOverlayID: UUID? = nil
 
@@ -350,6 +354,7 @@ final class RenderService {
                 if let r = await Renderer.shared.preview(
                     url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof,
                     gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots,
+                    visualizeSpotsSensitivity: sig.visualizeSpotsSensitivity,
                     maskOverlayID: sig.maskOverlayID, onStage: onStage
                 ) {
                     item.preview = r.image
@@ -496,6 +501,7 @@ final class RenderService {
                     url: item.url, params: latestSig.params, histogram: false,
                     skip: latestSig.skip, sdrProof: latestSig.sdrProof,
                     gainMapMask: latestSig.showGainMapMask, visualizeSpots: latestSig.visualizeSpots,
+                    visualizeSpotsSensitivity: latestSig.visualizeSpotsSensitivity,
                     maskOverlayID: latestSig.maskOverlayID, fullRes: true, onStage: onStage
                 ), !Task.isCancelled, isZoomed, fullResOwner?.id == item.id, signature(for: item) == latestSig {
                     item.fullResPreview = r.image

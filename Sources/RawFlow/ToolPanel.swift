@@ -897,6 +897,22 @@ struct HealControls: View {
             ))
             .toggleStyle(.switch)
 
+            if model.visualizeSpots {
+                BarSlider(
+                    label: L("显尘灵敏度"),
+                    value: Binding(
+                        get: { model.visualizeSpotsSensitivity * 100 },
+                        set: { model.setVisualizeSpotsSensitivity($0 / 100) }
+                    ),
+                    range: 0...100,
+                    centered: false,
+                    fmt: "%.0f",
+                    unit: "%",
+                    resetValue: 70,
+                    onReset: { model.setVisualizeSpotsSensitivity(0.70) }
+                )
+            }
+
             Toggle(L("显示标记"), isOn: $model.showHealPins)
                 .toggleStyle(.switch)
 

@@ -298,11 +298,58 @@ enum HDRPipeline {
         return cur
     }
 
-    /// High-contrast high-pass visualization ("Visualize Spots") that makes sensor dust
-    /// pop out clearly against smooth skies and gradients.
-    static func visualizeSpots(_ img: CIImage) -> CIImage {
-        let blurred = img.clampedToExtent().applyingGaussianBlur(sigma: 4.5).cropped(to: img.extent)
-        if let res = try? SpotVizKernel.apply(withExtent: img.extent, inputs: [img, blurred], arguments: [:]) {
+    /// Multi-scale, resolution-adaptive "Visualize Spots" view (Lightroom-style) that suppresses
+    /// pixel grain/JPEG artifacts while making both sharp small dust specks and broad out-of-focus
+    /// sensor dust blobs pop cleanly against smooth skies and gradients.
+    static func visualizeSpots(_ img: CIImage, sensitivity: Double = 0.70) -> CIImage {
+        let e = img.extent
+        let longEdge = max(e.width, e.height)
+        guard longEdge >= 4 else { return img }
+        let clamped = img.clampedToExtent()
+
+        // 1. Pre-denoise fine Gaussian: suppresses single-pixel sensor grain & JPEG 8×8 ringing
+        //    while keeping small f/22 dust spots crisp.
+        let sFine = min(3.0, max(0.8, longEdge * 0.00075))
+        let fineBlur = clamped.applyingGaussianBlur(sigma: sFine).cropped(to: e)
+
+        // 2. Medium local background: catches small/sharp dust spots (radius ~3–14px at 2400px).
+        let sMid = min(14.0, max(3.5, longEdge * 0.0040))
+        let midBlur = clamped.applyingGaussianBlur(sigma: sMid).cropped(to: e)
+
+        // 3. Wide local background (downsampled to <= 512px for O(1) GPU speed):
+        //    catches large, soft out-of-focus sensor dust blobs (radius ~14–60px at 2400px)
+        //    while tracking smooth sky gradients with zero false response.
+        let wideBlur: CIImage
+        let scale = min(1.0, 512.0 / longEdge)
+        if scale < 0.999 {
+            let small = clamped
+                .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
+                    .concatenating(CGAffineTransform(scaleX: scale, y: scale)))
+            let sw = max(4.0, (e.width * scale).rounded())
+            let sh = max(4.0, (e.height * scale).rounded())
+            let sr = CGRect(x: 0, y: 0, width: sw, height: sh)
+            let sigmaSmall = max(3.0, max(sw, sh) * 0.018)
+            let blurredSmall = small.cropped(to: sr)
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: sigmaSmall)
+                .cropped(to: sr)
+            let sx = e.width / max(1.0, sw)
+            let sy = e.height / max(1.0, sh)
+            wideBlur = blurredSmall.clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy)
+                    .concatenating(CGAffineTransform(translationX: e.minX, y: e.minY)))
+                .cropped(to: e)
+        } else {
+            let sWide = max(7.0, longEdge * 0.018)
+            wideBlur = clamped.applyingGaussianBlur(sigma: sWide).cropped(to: e)
+        }
+
+        let sens = Float(min(1.0, max(0.0, sensitivity)))
+        if let res = try? SpotVizKernel.apply(
+            withExtent: e,
+            inputs: [fineBlur, midBlur, wideBlur],
+            arguments: ["sensitivity": sens]
+        ) {
             return res
         }
         return img
@@ -2068,6 +2115,10 @@ private struct SpotVizUniforms {
     var dy0: Int32
     var dx1: Int32
     var dy1: Int32
+    var dx2: Int32
+    var dy2: Int32
+    var sensitivity: Float
+    var pad0: Int32 = 0
 }
 
 private final class SpotVizKernel: CIImageProcessorKernel {
@@ -2090,9 +2141,10 @@ private final class SpotVizKernel: CIImageProcessorKernel {
                                 arguments: [String: Any]?,
                                 output: CIImageProcessorOutput) throws {
         guard let pso = pipelineState,
-              let inputs, inputs.count >= 2,
+              let inputs, inputs.count >= 3,
               let in0 = inputs[0].metalTexture,
               let in1 = inputs[1].metalTexture,
+              let in2 = inputs[2].metalTexture,
               let outTex = output.metalTexture,
               let cmd = output.metalCommandBuffer,
               let enc = cmd.makeComputeCommandEncoder() else { return }
@@ -2101,12 +2153,16 @@ private final class SpotVizKernel: CIImageProcessorKernel {
             dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
             dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
             dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
-            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded())
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded()),
+            dx2: Int32((output.region.minX - inputs[2].region.minX).rounded()),
+            dy2: Int32((inputs[2].region.maxY - output.region.maxY).rounded()),
+            sensitivity: arguments?["sensitivity"] as? Float ?? 0.70
         )
         enc.setComputePipelineState(pso)
         enc.setTexture(in0, index: 0)
         enc.setTexture(in1, index: 1)
-        enc.setTexture(outTex, index: 2)
+        enc.setTexture(in2, index: 2)
+        enc.setTexture(outTex, index: 3)
         enc.setBytes(&u, length: MemoryLayout<SpotVizUniforms>.stride, index: 0)
 
         let w = outTex.width, h = outTex.height
@@ -2121,7 +2177,11 @@ private final class SpotVizKernel: CIImageProcessorKernel {
     using namespace metal;
 
     struct SpotVizUniforms {
-        int dx0; int dy0; int dx1; int dy1;
+        int dx0; int dy0;
+        int dx1; int dy1;
+        int dx2; int dy2;
+        float sensitivity;
+        int pad0;
     };
 
     inline float linToPerc(float x) {
@@ -2129,21 +2189,48 @@ private final class SpotVizKernel: CIImageProcessorKernel {
         return ax <= 0.0031308f ? 12.92f * ax : 1.055f * pow(ax, 1.0f / 2.4f) - 0.055f;
     }
 
-    kernel void spotViz(texture2d<float, access::read> origTex [[texture(0)]],
-                        texture2d<float, access::read> blurTex [[texture(1)]],
-                        texture2d<float, access::write> outTex [[texture(2)]],
+    inline float percMean(float3 rgb) {
+        // Equal-weight perceptual RGB mean: averages all 3 channels to suppress chroma noise
+        // while preserving strong dust contrast on blue skies (where standard luma weights B at only 7.9%).
+        float3 p = float3(linToPerc(rgb.r), linToPerc(rgb.g), linToPerc(rgb.b));
+        return (p.r + p.g + p.b) * (1.0f / 3.0f);
+    }
+
+    kernel void spotViz(texture2d<float, access::read> fineTex [[texture(0)]],
+                        texture2d<float, access::read> midTex [[texture(1)]],
+                        texture2d<float, access::read> wideTex [[texture(2)]],
+                        texture2d<float, access::write> outTex [[texture(3)]],
                         constant SpotVizUniforms &u [[buffer(0)]],
                         uint2 gid [[thread_position_in_grid]]) {
         if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
-        int x0 = clamp(int(gid.x) + u.dx0, 0, int(origTex.get_width()) - 1);
-        int y0 = clamp(int(gid.y) + u.dy0, 0, int(origTex.get_height()) - 1);
-        int x1 = clamp(int(gid.x) + u.dx1, 0, int(blurTex.get_width()) - 1);
-        int y1 = clamp(int(gid.y) + u.dy1, 0, int(blurTex.get_height()) - 1);
-        const float3 lumaW = float3(0.2289746f, 0.6917385f, 0.0792869f);
-        float yA = linToPerc(dot(max(origTex.read(uint2(x0, y0)).rgb, 0.0f), lumaW));
-        float yB = linToPerc(dot(max(blurTex.read(uint2(x1, y1)).rgb, 0.0f), lumaW));
-        float edge = clamp(fabs(yA - yB) * 18.0f, 0.0f, 1.0f);
-        float lin = edge <= 0.04045f ? edge / 12.92f : pow((edge + 0.055f) / 1.055f, 2.4f);
+        int x0 = clamp(int(gid.x) + u.dx0, 0, int(fineTex.get_width()) - 1);
+        int y0 = clamp(int(gid.y) + u.dy0, 0, int(fineTex.get_height()) - 1);
+        int x1 = clamp(int(gid.x) + u.dx1, 0, int(midTex.get_width()) - 1);
+        int y1 = clamp(int(gid.y) + u.dy1, 0, int(midTex.get_height()) - 1);
+        int x2 = clamp(int(gid.x) + u.dx2, 0, int(wideTex.get_width()) - 1);
+        int y2 = clamp(int(gid.y) + u.dy2, 0, int(wideTex.get_height()) - 1);
+
+        float yFine = percMean(fineTex.read(uint2(x0, y0)).rgb);
+        float yMid  = percMean(midTex.read(uint2(x1, y1)).rgb);
+        float yWide = percMean(wideTex.read(uint2(x2, y2)).rgb);
+
+        // Dark sensor-dust depressions (positive when darker than local surround)
+        float darkMid  = max(0.0f, yMid - yFine);
+        float darkWide = max(0.0f, yWide - yFine);
+        // Bright specks & scene contours for orientation
+        float edgeMid  = fabs(yFine - yMid);
+        float edgeWide = fabs(yFine - yWide);
+
+        float dust = max(darkMid * 1.40f, darkWide * 1.30f);
+        float contour = max(edgeMid * 0.85f, edgeWide * 0.45f);
+        float sig = max(dust, contour);
+
+        float s = clamp(u.sensitivity, 0.0f, 1.0f);
+        float noiseFloor = mix(0.022f, 0.0005f, pow(s, 0.55f));
+        float gain = mix(18.0f, 145.0f, s * s);
+        float v = clamp((sig - noiseFloor) * gain, 0.0f, 1.0f);
+        v = pow(v, 0.78f);
+        float lin = v <= 0.04045f ? v / 12.92f : pow((v + 0.055f) / 1.055f, 2.4f);
         outTex.write(float4(lin, lin, lin, 1.0f), gid);
     }
     """

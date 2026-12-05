@@ -445,6 +445,7 @@ actor Renderer {
 
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
+                 visualizeSpotsSensitivity: Double = 0.70,
                  maskOverlayID: UUID? = nil, fullRes: Bool = false,
                  onStage: (@Sendable (String) -> Void)? = nil) -> Rendered? {
         onStage?(fullRes ? L("解码全分辨率图像…") : (AppModel.isRAW(url) ? L("解码 RAW 图像…") : L("解码图像…")))
@@ -456,7 +457,7 @@ actor Renderer {
             var vizParams = params
             vizParams.hdr = false
             guard let img = build(f, vizParams, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
-            let viz = HDRPipeline.visualizeSpots(img)
+            let viz = HDRPipeline.visualizeSpots(img, sensitivity: visualizeSpotsSensitivity)
             guard let cg = ctx.createCGImage(viz, from: viz.extent, format: .RGBA8,
                                              colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
             else { return nil }

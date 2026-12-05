@@ -77,6 +77,7 @@ final class AppModel {
     var healOpacity: Double = 1.0
     var showHealPins = true
     var visualizeSpots = false
+    var visualizeSpotsSensitivity: Double = 0.70
     var selectedHealSpotID: UUID?
     /// Lightroom-style local masking state.
     var maskEditing: Bool { tab == .mask && !panelCollapsed && selection.count == 1 }
@@ -696,7 +697,18 @@ final class AppModel {
         guard visualizeSpots != on else { return }
         visualizeSpots = on
         RenderService.shared.visualizeSpots = on
+        RenderService.shared.visualizeSpotsSensitivity = visualizeSpotsSensitivity
         RenderService.shared.render(selectedItems)
+    }
+
+    func setVisualizeSpotsSensitivity(_ value: Double) {
+        let clamped = min(1.0, max(0.0, value))
+        guard abs(visualizeSpotsSensitivity - clamped) > 1e-4 else { return }
+        visualizeSpotsSensitivity = clamped
+        RenderService.shared.visualizeSpotsSensitivity = clamped
+        if visualizeSpots {
+            RenderService.shared.render(selectedItems)
+        }
     }
 
     func deleteSelectedHealSpot() {
