@@ -14,6 +14,28 @@ final class RenderService {
     private var zoomedCompareOn = false
     private var fullResSignatures: [UUID: RenderSignature] = [:]
     private var fullResTask: Task<Void, Never>?
+    private var previewLongEdgePx: CGFloat = Renderer.previewLongEdge
+    private var viewportResizeTask: Task<Void, Never>?
+
+    /// Adapts preview decode resolution to the viewport's physical Retina pixels
+    /// (quantized to 256px buckets in [1024, 5120]) with a brief debounce on live resizes.
+    func updateViewportSize(_ size: CGSize, backingScale: CGFloat, items: [ImageItem]) {
+        let rawLong = max(size.width, size.height) * max(1, backingScale)
+        guard rawLong > 100 else { return }
+        let target = min(5120, max(2048, (rawLong / 256).rounded(.up) * 256))
+        guard abs(target - previewLongEdgePx) >= 1 else { return }
+        viewportResizeTask?.cancel()
+        let immediate = items.allSatisfy { $0.preview == nil }
+        viewportResizeTask = Task {
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(200))
+                if Task.isCancelled { return }
+            }
+            previewLongEdgePx = target
+            await Renderer.shared.setPreviewLongEdge(target)
+            if !items.isEmpty { render(items) }
+        }
+    }
 
     private struct RenderSignature: Equatable {
         let params: Params

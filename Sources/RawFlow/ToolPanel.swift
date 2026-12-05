@@ -586,7 +586,7 @@ struct GainMapControls: View {
                 ))
                 .toggleStyle(.switch)
 
-                Text(L("白色区域激发高光亮度，黑色区域保持 SDR。修改主图层任意参数后，增益图将重新生成并自动重置此面板。"))
+                Text(L("白色区域激发高光亮度，黑色区域保持 SDR。修改影调、色彩、风格或蒙版等影响亮度的参数后，增益图将重新生成并重置此面板。"))
                     .font(.caption)
                     .foregroundStyle(model.showGainMapMask ? Color.cyan : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -610,6 +610,18 @@ struct GainMapControls: View {
                 }
                 .padding(.vertical, 2)
 
+                if let res = gainMapResolutionText {
+                    HStack {
+                        Text(L("增益图分辨率"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(res)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 gainSlider(L("增益强度"), \.strength, 0...2, fmt: "%.2f", centered: false, resetValue: 1.0)
                 gainSlider(L("对比度"), \.contrast, -1...1, fmt: "%+.2f", centered: true, resetValue: 0.0)
                 gainSlider(L("暗部阈值"), \.threshold, 0...1, fmt: "%.2f", centered: false, resetValue: 0.0)
@@ -626,6 +638,29 @@ struct GainMapControls: View {
                     .foregroundStyle(.tertiary)
             }
         }
+    }
+
+    private var gainMapResolutionText: String? {
+        guard let item = model.primarySelection else { return nil }
+        let p = item.params
+        var w: Double
+        var h: Double
+        if let info = item.info, info.pixelWidth > 0, info.pixelHeight > 0 {
+            w = Double(info.pixelWidth)
+            h = Double(info.pixelHeight)
+            if abs(p.quarterTurns) % 2 == 1 { swap(&w, &h) }
+            w *= Double(p.crop.width)
+            h *= Double(p.crop.height)
+        } else if let cg = item.preview {
+            w = Double(cg.width)
+            h = Double(cg.height)
+        } else {
+            return nil
+        }
+        let s = Double(p.gainMap.scale.scale)
+        let gmW = max(1, Int((w * s).rounded()))
+        let gmH = max(1, Int((h * s).rounded()))
+        return "\(gmW) × \(gmH)"
     }
 
     private func gainSlider(_ label: String, _ key: WritableKeyPath<GainMapParams, Double>,

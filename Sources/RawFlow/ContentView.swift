@@ -79,6 +79,8 @@ struct ContentView: View {
                             viewer.frame = r
                             viewer.clamp()
                         }
+                        let backingScale = NSApp?.keyWindow?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+                        RenderService.shared.updateViewportSize(r.size, backingScale: backingScale, items: model.selectedItems)
                     }
                     .padding(.top, avoidScopes ? max(36, overlayHeight + 32) : 36).padding(.horizontal, 16)
                     .padding(.bottom, model.agentOpen ? 96 : 36)

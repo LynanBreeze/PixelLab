@@ -107,6 +107,8 @@ struct FullScreenPreviewView: View {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .local) } action: { r in
                         viewer.frame = r
                         viewer.clamp()
+                        let backingScale = NSApp?.keyWindow?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+                        RenderService.shared.updateViewportSize(r.size, backingScale: backingScale, items: [item])
                     }
                 }
                 .onChange(of: item.id, initial: true) {

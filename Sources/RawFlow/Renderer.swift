@@ -22,6 +22,20 @@ struct Templates: @unchecked Sendable { let images: [String: CGImage] }
 actor Renderer {
     static let shared = Renderer()
     static let previewLongEdge: CGFloat = 2400
+    private var previewLongEdgePx: CGFloat = Renderer.previewLongEdge
+
+    /// Updates the preview decode long-edge to match the live viewport's physical pixels
+    /// (quantized to 256px buckets in [1024, 5120] so window resizes don't thrash caches).
+    func setPreviewLongEdge(_ longEdge: CGFloat) {
+        let clamped = min(5120, max(2048, (longEdge / 256).rounded(.up) * 256))
+        guard abs(clamped - previewLongEdgePx) >= 1 else { return }
+        previewLongEdgePx = clamped
+        filters.removeAll()
+        order.removeAll()
+        rasterCache.removeAll()
+        rasterOrder.removeAll()
+        gainMapPreviewCache = nil
+    }
 
     private let ctx: CIContext = {
         let opts: [CIContextOption: Any] = [
@@ -203,7 +217,11 @@ actor Renderer {
         }
         guard let f = makeRAWFilter(url) else { return nil }
         let long = max(f.nativeSize.width, f.nativeSize.height, 1)
-        f.scaleFactor = Float(min(1, Self.previewLongEdge / long))
+        // CIRAWFilter falls back to a noticeably softer half-res pre-demosaic bin when scaleFactor <= 0.5;
+        // keep scaleFactor > 0.5 (up to 3840px, or previewLongEdgePx on 5K/6K displays) for crisp Retina previews.
+        let demosaicFloor = min(3840.0, long * 0.52)
+        let targetLong = max(previewLongEdgePx, demosaicFloor)
+        f.scaleFactor = Float(min(1, targetLong / long))
         filters[url] = f
         order.append(url)
         if order.count > maxCached { filters[order.removeFirst()] = nil }
@@ -244,7 +262,7 @@ actor Renderer {
             rasterOrder.removeAll { $0 == url }; rasterOrder.append(url)
             return .raster(r)
         }
-        guard let r = decodeRaster(url, maxLongEdge: Self.previewLongEdge) else { return nil }
+        guard let r = decodeRaster(url, maxLongEdge: previewLongEdgePx) else { return nil }
         rasterCache[url] = r
         rasterOrder.append(url)
         if rasterOrder.count > maxCached { rasterCache[rasterOrder.removeFirst()] = nil }
@@ -324,7 +342,7 @@ actor Renderer {
     func hasHigherNativeResolution(url: URL) -> Bool {
         guard let src = previewSource(url) else { return false }
         let long = max(src.nativeSize.width, src.nativeSize.height)
-        return long > Self.previewLongEdge + 1
+        return long > previewLongEdgePx + 1
     }
 
     /// Produces the SDR base `CIImage` for SDR soft-proofing, Gain Map extraction, and SDR export.

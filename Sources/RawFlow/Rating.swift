@@ -100,6 +100,7 @@ struct PhotoInfo: Sendable {
     var camera = "", lens = ""
     var focal = "", aperture = "", shutter = "", iso = "", bias = ""
     var date = "", size = "", file = ""
+    var pixelWidth = 0, pixelHeight = 0
     /// Detected in-camera Creative Look code (e.g. Sony "FL", "FL2", "FL3"), if present.
     var creativeLook = ""
     /// True if the RAW file carries an embedded in-camera JPEG preview for 3D LUT color matching.
@@ -131,6 +132,10 @@ struct PhotoInfo: Sendable {
             i.date = parts.first.map { $0.replacingOccurrences(of: ":", with: "-") + (parts.count > 1 ? " " + parts[1] : "") } ?? d
         }
         if let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int {
+            let orient = (p[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            let swapped = (5...8).contains(orient)
+            i.pixelWidth = swapped ? h : w
+            i.pixelHeight = swapped ? w : h
             i.size = "\(w) × \(h) · \(String(format: "%.1f", Double(w * h) / 1e6)) MP"
         }
         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
