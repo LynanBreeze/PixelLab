@@ -446,7 +446,6 @@ actor Renderer {
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
                  maskOverlayID: UUID? = nil, fullRes: Bool = false,
-                 interactiveHDR: Bool = false,
                  onStage: (@Sendable (String) -> Void)? = nil) -> Rendered? {
         onStage?(fullRes ? L("解码全分辨率图像…") : (AppModel.isRAW(url) ? L("解码 RAW 图像…") : L("解码图像…")))
         guard let f = fullRes ? fullResSource(url) : previewSource(url) else { return nil }
@@ -476,18 +475,6 @@ actor Renderer {
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
         if params.hdr && (gainMapMask || !sdrProof) {
-            // Fast single-pass HDR path during interactive edits: skips the redundant SDR rebuild
-            // and ISO Gain Map JPEG encode/decode; RenderService refines after edits settle.
-            if interactiveHDR && !gainMapMask && params.gainMap.isIdentity {
-                onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
-                guard var finalImg = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
-                onStage?(L("渲染 HDR 预览…"))
-                if let ov = overlayMask { finalImg = MaskPipeline.applyOverlay(finalImg, mask: ov, cacheKeyPrefix: maskKey) }
-                guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
-                                                 colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
-                else { return nil }
-                return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
-            }
             guard let entry = gainMapPreviewEntry(for: f, url: url, params: params,
                                                   maskKey: maskKey, skip: skip, fullRes: fullRes, onStage: onStage)
             else { return nil }

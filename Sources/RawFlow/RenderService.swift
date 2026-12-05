@@ -285,8 +285,6 @@ final class RenderService {
                 continue
             }
             previewLRU.remove(at: idx)
-            hdrRefineTasks[candidate.id]?.cancel()
-            hdrRefineTasks[candidate.id] = nil
             candidate.preview = nil
             candidate.before = nil
             candidate.fullResPreview = nil
@@ -298,7 +296,6 @@ final class RenderService {
     }
 
     private var previewThumbTasks: [UUID: Task<Void, Never>] = [:]
-    private var hdrRefineTasks: [UUID: Task<Void, Never>] = [:]
 
     /// Downscales the rendered preview to a 400px library thumbnail off the main thread
     /// after interactive edits settle, avoiding per-frame main-thread CGContext/CIContext work.
@@ -326,37 +323,10 @@ final class RenderService {
         }
     }
 
-    /// Refines an interactive single-pass HDR preview to the exact ISO Gain Map reconstruction
-    /// once slider dragging settles.
-    private func scheduleHDRRefine(_ item: ImageItem, expectedSig: RenderSignature) {
-        let id = item.id
-        hdrRefineTasks[id]?.cancel()
-        hdrRefineTasks[id] = Task {
-            try? await Task.sleep(for: .milliseconds(220))
-            guard !Task.isCancelled, !inFlight.contains(id), !pending.contains(id),
-                  signature(for: item) == expectedSig else { return }
-            if let r = await Renderer.shared.preview(
-                url: item.url, params: expectedSig.params, skip: expectedSig.skip,
-                sdrProof: expectedSig.sdrProof, gainMapMask: expectedSig.showGainMapMask,
-                visualizeSpots: expectedSig.visualizeSpots, maskOverlayID: expectedSig.maskOverlayID,
-                interactiveHDR: false
-            ), !Task.isCancelled, signature(for: item) == expectedSig {
-                item.preview = r.image
-                item.previewSkip = expectedSig.skip
-                item.histogram = r.histogram
-                if expectedSig.skip.isEmpty && !expectedSig.sdrProof && !expectedSig.showGainMapMask
-                    && !expectedSig.visualizeSpots && expectedSig.maskOverlayID == nil {
-                    schedulePreviewThumbnail(item, image: r.image, params: expectedSig.params, debounceMs: 0)
-                }
-            }
-        }
-    }
-
     func render(_ items: [ImageItem]) { items.forEach(request) }
 
     func request(_ item: ImageItem) {
         let id = item.id
-        hdrRefineTasks[id]?.cancel()
         if inFlight.contains(id) { pending.insert(id); return }
         inFlight.insert(id)
         if item.preview == nil { item.state = .rendering(0.3) }
@@ -366,7 +336,6 @@ final class RenderService {
             if item.preview == nil { item.state = .rendering(0.6) }
             var ok = true
             var lastThumbCandidate: (image: CGImage, params: Params)?
-            var needsHDRRefineSig: RenderSignature?
             repeat {
                 pending.remove(id)
                 let sig = signature(for: item)
@@ -378,17 +347,14 @@ final class RenderService {
                 let onStage: @Sendable (String) -> Void = { stage in
                     Task { @MainActor in self.updateStage(item, token: token, stage) }
                 }
-                let useFastHDR = item.preview != nil && sig.params.hdr && !sig.sdrProof
-                    && !sig.showGainMapMask && sig.params.gainMap.isIdentity
                 if let r = await Renderer.shared.preview(
                     url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof,
                     gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots,
-                    maskOverlayID: sig.maskOverlayID, interactiveHDR: useFastHDR, onStage: onStage
+                    maskOverlayID: sig.maskOverlayID, onStage: onStage
                 ) {
                     item.preview = r.image
                     item.previewSkip = sig.skip
                     item.histogram = r.histogram
-                    needsHDRRefineSig = useFastHDR ? sig : nil
                     if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil {
                         lastThumbCandidate = (r.image, sig.params)
                     } else {
@@ -412,9 +378,6 @@ final class RenderService {
             }
             inFlight.remove(id)
             if pending.contains(id) { request(item); return }
-            if ok, let refineSig = needsHDRRefineSig {
-                scheduleHDRRefine(item, expectedSig: refineSig)
-            }
             if isZoomed, fullResOwner?.id == id { scheduleFullRes(item, debounceMs: 250) }
             scheduleTemplates(item)
         }
