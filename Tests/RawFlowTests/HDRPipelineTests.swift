@@ -1914,4 +1914,26 @@ struct HDRPipelineTests {
         let mae = diffSum / Double(w * h * 3 * 255)
         #expect(mae < 0.04)
     }
+
+    @Test("Histogram.exposureAssessment detects underexposed, balanced, and overexposed scenes")
+    func exposureAssessment() {
+        func makeSDRHist(lumaBin: Int, clipBinCount: Float = 0) -> Histogram {
+            var bins = [Float](repeating: 0, count: 128)
+            bins[lumaBin] = 1000 - clipBinCount
+            if clipBinCount > 0 { bins[127] = clipBinCount }
+            return Histogram(r: bins, g: bins, b: bins, l: bins)
+        }
+
+        let under = makeSDRHist(lumaBin: 22).exposureAssessment(hdr: false, headroomEV: 0)
+        #expect(under.status == .underexposed)
+        #expect(under.suggestedDeltaEV > 0.25)
+
+        let balanced = makeSDRHist(lumaBin: 58).exposureAssessment(hdr: false, headroomEV: 0)
+        #expect(balanced.status == .balanced)
+        #expect(balanced.suggestedDeltaEV == 0)
+
+        let over = makeSDRHist(lumaBin: 85, clipBinCount: 250).exposureAssessment(hdr: false, headroomEV: 0)
+        #expect(over.status == .overexposed)
+        #expect(over.suggestedDeltaEV < -0.25)
+    }
 }

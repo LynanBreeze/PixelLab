@@ -467,3 +467,7 @@
 "已按陀螺仪水平矫正" = "Leveled using gyroscope data";
 "局部去边" = "Local Defringe";
 "增益图分辨率" = "Gain Map Resolution";
+"疑似过曝 · 建议 %+.2f EV" = "Likely overexposed · Suggest %+.2f EV";
+"疑似欠曝 · 建议 %+.2f EV" = "Likely underexposed · Suggest %+.2f EV";
+"曝光基本正常" = "Exposure looks balanced";
+"应用" = "Apply";

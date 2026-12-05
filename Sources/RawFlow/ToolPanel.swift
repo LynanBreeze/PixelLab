@@ -87,6 +87,14 @@ struct ToolPanel: View {
                         .foregroundStyle(model.sdrProof ? Color.cyan : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let item = model.primarySelection, let hist = item.histogram {
+                    let advice = hist.exposureAssessment(hdr: item.params.hdr, headroomEV: item.params.hdrHeadroom)
+                    ExposureAdviceBanner(advice: advice) {
+                        model.mutate {
+                            $0.exposure = min(5.0, max(-5.0, $0.exposure + advice.suggestedDeltaEV))
+                        }
+                    }
+                }
                 SliderRow(L("曝光"), \.exposure, -5...5, unit: " EV", fmt: "%+.2f")
                 SliderRow(L("对比度"), \.contrast, -1...1)
                 SliderRow(L("基础曲线"), \.boost, 0...1, fmt: "%.2f", centered: false)
@@ -1417,5 +1425,54 @@ private struct WhiteBalancePresetRow: View {
                 $0.tint = v.tint
             }
         }
+    }
+}
+
+private struct ExposureAdviceBanner: View {
+    let advice: Histogram.ExposureAssessment
+    let onApply: () -> Void
+
+    private var icon: String {
+        switch advice.status {
+        case .overexposed: "sun.max.trianglebadge.exclamationmark"
+        case .underexposed: "moon.stars"
+        case .balanced: "checkmark.circle"
+        }
+    }
+
+    private var tint: Color {
+        switch advice.status {
+        case .overexposed: .orange
+        case .underexposed: .cyan
+        case .balanced: .secondary
+        }
+    }
+
+    private var message: String {
+        switch advice.status {
+        case .overexposed: L("疑似过曝 · 建议 %+.2f EV", advice.suggestedDeltaEV)
+        case .underexposed: L("疑似欠曝 · 建议 %+.2f EV", advice.suggestedDeltaEV)
+        case .balanced: L("曝光基本正常")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+                .font(.caption)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(advice.status == .balanced ? .secondary : .primary)
+            Spacer(minLength: 4)
+            if advice.status != .balanced {
+                Button(L("应用"), action: onApply)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
     }
 }

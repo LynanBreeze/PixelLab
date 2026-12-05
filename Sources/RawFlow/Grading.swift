@@ -236,4 +236,89 @@ struct Histogram: Equatable, Sendable {
         return Histogram(r: Array(r.prefix(n)), g: Array(g.prefix(n)),
                          b: Array(b.prefix(n)), l: Array(l.prefix(n)))
     }
+
+    enum ExposureStatus: Equatable, Sendable {
+        case underexposed
+        case balanced
+        case overexposed
+    }
+
+    struct ExposureAssessment: Equatable, Sendable {
+        let status: ExposureStatus
+        /// Suggested relative EV delta to add to `params.exposure` (0 when balanced).
+        let suggestedDeltaEV: Double
+    }
+
+    /// Evaluates whether the rendered histogram appears underexposed, balanced, or overexposed,
+    /// and computes a conservative relative EV delta suggestion.
+    func exposureAssessment(hdr: Bool, headroomEV: Double) -> ExposureAssessment {
+        let n = l.count
+        guard n >= 8 else { return ExposureAssessment(status: .balanced, suggestedDeltaEV: 0) }
+        let total = l.reduce(0.0) { $0 + Double($1) }
+        guard total > 0 else { return ExposureAssessment(status: .balanced, suggestedDeltaEV: 0) }
+
+        let maxCurve = sdrSplit < 0.999 ? Grading.hdrMaxCurve : 1.0
+        var logSum = 0.0
+        var cum = 0.0
+        var p50U = 0.5
+        var p90U = 0.9
+        var p98U = 0.98
+        var got50 = false, got90 = false, got98 = false
+
+        let maxHeadroomLin = pow(2.0, max(0.0, headroomEV))
+        var lumaHigh = 0.0
+        var shadowCount = 0.0
+        var rHigh = 0.0, gHigh = 0.0, bHigh = 0.0
+
+        for i in 0..<n {
+            let c = Double(l[i])
+            let u = (Double(i) + 0.5) / Double(n) * maxCurve
+            let lin = max(1e-4, HDRPipeline.curveToLinear(u))
+            logSum += c * log(lin)
+            cum += c
+            let frac = cum / total
+            if !got50, frac >= 0.50 { p50U = u; got50 = true }
+            if !got90, frac >= 0.90 { p90U = u; got90 = true }
+            if !got98, frac >= 0.98 { p98U = u; got98 = true }
+
+            if u <= 0.12 { shadowCount += c }
+            let isLumaHigh = hdr ? (lin >= maxHeadroomLin * 0.90) : (u >= 0.94)
+            let isChanClip = hdr ? (lin >= maxHeadroomLin * 0.96) : (u >= 0.975)
+            if isLumaHigh { lumaHigh += c }
+            if isChanClip {
+                if i < r.count { rHigh += Double(r[i]) }
+                if i < g.count { gHigh += Double(g[i]) }
+                if i < b.count { bHigh += Double(b[i]) }
+            }
+        }
+
+        let geoMeanLin = exp(logSum / total)
+        let lumaHighRatio = lumaHigh / total
+        let chanClipRatio = max(rHigh, max(gHigh, bHigh)) / total
+        let shadowRatio = shadowCount / total
+
+        if (chanClipRatio >= 0.08 && p50U >= 0.42)
+            || (lumaHighRatio >= 0.15 && p50U >= 0.48)
+            || (geoMeanLin > 0.36 && p90U > 0.85) {
+            let evFromMean = log2(0.20 / max(1e-4, geoMeanLin))
+            let evFromClip = chanClipRatio >= 0.08 ? -min(1.5, 0.35 + chanClipRatio * 2.5) : -0.35
+            let raw = min(evFromMean, evFromClip)
+            let delta = (max(-2.5, min(-0.25, raw)) * 20.0).rounded() / 20.0
+            return ExposureAssessment(status: .overexposed, suggestedDeltaEV: delta)
+        }
+
+        if (geoMeanLin < 0.085 && p90U < 0.72)
+            || (shadowRatio > 0.55 && p50U < 0.28 && chanClipRatio < 0.02) {
+            let evFromMean = log2(0.16 / max(1e-4, geoMeanLin))
+            let p98Lin = max(0.05, HDRPipeline.curveToLinear(p98U))
+            let maxSafeEV = hdr
+                ? max(0.35, headroomEV - log2(max(1.0, p98Lin)))
+                : max(0.35, -log2(min(1.0, max(0.1, p98Lin))))
+            let raw = min(evFromMean, maxSafeEV)
+            let delta = (max(0.25, min(2.5, raw)) * 20.0).rounded() / 20.0
+            return ExposureAssessment(status: .underexposed, suggestedDeltaEV: delta)
+        }
+
+        return ExposureAssessment(status: .balanced, suggestedDeltaEV: 0)
+    }
 }
