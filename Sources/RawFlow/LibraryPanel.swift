@@ -126,23 +126,57 @@ private struct GridCell: View {
     @Environment(AppModel.self) var model
     let item: ImageItem
     var selected: Bool { model.selection.contains(item.id) }
+    private var stem: String { item.url.deletingPathExtension().lastPathComponent }
+    private var fileType: String { item.url.pathExtension.uppercased() }
 
     var body: some View {
-        // Square tile; the whole photo shown at its true aspect ratio.
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(.white.opacity(selected ? 0.14 : 0.06))
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                if let t = item.thumbnail {
-                    Image(nsImage: t).resizable().scaledToFit()
-                        .allowedDynamicRange(.standard)
-                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                        .padding(6)
-                } else {
-                    ProgressView().controlSize(.mini).opacity(0.45)
+        // Square photo preview with filename & file-type footer inside the tile.
+        VStack(spacing: 0) {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    if let t = item.thumbnail {
+                        Image(nsImage: t).resizable().scaledToFit()
+                            .allowedDynamicRange(.standard)
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .padding(6)
+                    } else {
+                        ProgressView().controlSize(.mini).opacity(0.45)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if item.isHDR {
+                        Text("HDR")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(.cyan)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(.black.opacity(0.55)))
+                            .padding(5)
+                    }
+                }
+                .overlay(alignment: .bottom) { RatingBadge(item: item, showHDR: false).padding(5) }
+            HStack(spacing: 4) {
+                Text(stem)
+                    .font(.caption2)
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 2)
+                if !fileType.isEmpty {
+                    Text(fileType)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(AppModel.isRAW(item.url) ? .primary : .secondary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        .fixedSize()
                 }
             }
-        .overlay(alignment: .bottom) { RatingBadge(item: item).padding(5) }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 5)
+        }
+        .background(.white.opacity(selected ? 0.14 : 0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .opacity(item.flag == .reject ? 0.45 : 1)
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -254,11 +288,13 @@ private struct SettingsMenu: View {
 private struct RatingBadge: View {
     let item: ImageItem
     var compact = true
+    var showHDR = true
 
     var body: some View {
-        if item.params.hdr || item.rating > 0 || item.flag != .none || item.label != .none {
+        let hasHDR = showHDR && item.isHDR
+        if hasHDR || item.rating > 0 || item.flag != .none || item.label != .none {
             HStack(spacing: 4) {
-                if item.params.hdr {
+                if hasHDR {
                     Text("HDR").font(.system(size: 7, weight: .bold)).foregroundStyle(.cyan)
                 }
                 if item.label != .none {

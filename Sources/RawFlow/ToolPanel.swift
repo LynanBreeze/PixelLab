@@ -114,9 +114,32 @@ struct ToolPanel: View {
                 SectionHeader(title: L("锐化"), icon: "triangle") { model.resetGroup([\.sharpness, \.detail]) }
                 SliderRow(L("锐度"), \.sharpness, 0...1, fmt: "%.2f", centered: false)
                 SliderRow(L("细节"), \.detail, 0...1, fmt: "%.2f", centered: false)
-                SectionHeader(title: L("降噪"), icon: "circle.grid.3x3") { model.resetGroup([\.luminanceNR, \.colorNR, \.moire]) }.padding(.top, 10)
+                SectionHeader(title: L("降噪"), icon: "circle.grid.3x3") {
+                    model.resetGroup { p, d in
+                        p.aiDenoise = d.aiDenoise
+                        p.luminanceNR = d.luminanceNR
+                        p.colorNR = d.colorNR
+                        p.moire = d.moire
+                    }
+                }.padding(.top, 10)
+                if model.primarySelection?.supportsAIDenoise == true {
+                    Toggle(L("AI 降噪 (RAW 9)"), isOn: Binding(
+                        get: { model.primarySelection?.params.aiDenoise ?? false },
+                        set: { v in model.mutate { $0.aiDenoise = v } }
+                    ))
+                    .toggleStyle(.switch)
+                    if model.primarySelection?.params.aiDenoise == true {
+                        Text(L("使用 Apple RAW 9 神经网络联合去马赛克与降噪，彩噪由模型自动消除。"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 SliderRow(L("亮度降噪"), \.luminanceNR, 0...1, fmt: "%.2f", centered: false)
+                let aiDenoiseOn = (model.primarySelection?.supportsAIDenoise == true) && (model.primarySelection?.params.aiDenoise == true)
                 SliderRow(L("色彩降噪"), \.colorNR, 0...1, fmt: "%.2f", centered: false)
+                    .disabled(aiDenoiseOn)
+                    .opacity(aiDenoiseOn ? 0.45 : 1)
                 SliderRow(L("摩尔纹"), \.moire, 0...1, fmt: "%.2f", centered: false)
                 SectionHeader(title: L("去边"), icon: "camera.filters", dropper: .defringe) {
                     model.resetGroup([

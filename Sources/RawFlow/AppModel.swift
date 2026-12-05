@@ -396,8 +396,12 @@ final class AppModel {
                 await RenderService.shared.waitForLaunchPreview()
                 for item in added {
                     let m = RatingStore.read(item.url)
+                    let hdr = SettingsStore.readHDR(item.url)
                     let info = PhotoInfo.read(item.url)
-                    await MainActor.run { item.rating = m.rating; item.flag = m.flag; item.label = m.label; item.info = info }
+                    await MainActor.run {
+                        item.rating = m.rating; item.flag = m.flag; item.label = m.label; item.info = info
+                        item.cachedHDR = hdr
+                    }
                 }
             }
         }

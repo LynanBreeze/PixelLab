@@ -101,6 +101,7 @@ enum HistoryDescriber {
         // Detail
         if diff(old.sharpness, new.sharpness) { add(.detail, L("锐度"), posPct(new.sharpness), "triangle") }
         if diff(old.detail, new.detail) { add(.detail, L("细节"), posPct(new.detail), "triangle") }
+        if old.aiDenoise != new.aiDenoise { add(.detail, L("AI 降噪"), new.aiDenoise ? L("开启") : L("关闭"), "sparkles") }
         if diff(old.luminanceNR, new.luminanceNR) { add(.detail, L("明度降噪"), posPct(new.luminanceNR), "sparkle") }
         if diff(old.colorNR, new.colorNR) { add(.detail, L("杂色降噪"), posPct(new.colorNR), "sparkle") }
         if diff(old.moire, new.moire) { add(.detail, L("去摩尔纹"), posPct(new.moire), "sparkle") }

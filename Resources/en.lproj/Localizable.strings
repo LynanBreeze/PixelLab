@@ -225,6 +225,9 @@
 "锐化" = "Sharpening";
 "锐度" = "Sharpness";
 "降噪" = "Noise Reduction";
+"AI 降噪 (RAW 9)" = "AI Denoise (RAW 9)";
+"AI 降噪" = "AI Denoise";
+"使用 Apple RAW 9 神经网络联合去马赛克与降噪，彩噪由模型自动消除。" = "Uses Apple RAW 9 neural demosaic & denoise; color noise is removed automatically.";
 "亮度降噪" = "Luminance NR";
 "色彩降噪" = "Colour NR";
 "摩尔纹" = "Moiré";

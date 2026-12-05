@@ -160,6 +160,7 @@ final class RenderService {
     private func load(_ item: ImageItem) async {
         guard let d = await Renderer.shared.defaults(for: item.url) else { return }
         item.lensProfileName = await Renderer.shared.lensProfileName(for: item.url)
+        item.supportsAIDenoise = await Renderer.shared.supportsAIDenoise(for: item.url)
         let url = item.url
         let saved = await Task.detached(priority: .userInitiated) { SettingsStore.read(url, base: d) }.value
         item.defaults = d

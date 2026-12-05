@@ -198,6 +198,16 @@ enum SettingsStore {
         return CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Settings" as CFString) != nil
     }
 
+    nonisolated static func readHDR(_ raw: URL) -> Bool {
+        guard let d = try? Data(contentsOf: RatingStore.sidecar(raw)),
+              let m = CGImageMetadataCreateFromXMPData(d as CFData),
+              let json = CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Settings" as CFString) as String?,
+              let saved = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let hdr = saved["hdr"] as? Bool
+        else { return false }
+        return hdr
+    }
+
     /// Writes about a second after the last change, so a slider drag saves once.
     static func schedule(_ item: ImageItem) {
         pending[item.id]?.cancel()

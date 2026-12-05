@@ -91,6 +91,40 @@ actor Renderer {
     private let maxCached = 10
     private var fullResCache: (url: URL, filter: CIRAWFilter)?
     private var fullResRasterCache: (url: URL, raster: RasterSource)?
+    private var raw9ResourcesReady: Set<String> = []
+
+    /// Returns the Apple RAW 9 AI demosaic/denoise decoder version if supported for this Bayer RAW.
+    /// Apple ProRAW (`isLocalToneMapSupported`) is excluded because it is already linear RGB
+    /// and `9.dng` can crop when downscaled.
+    static func raw9DecoderVersion(for f: CIRAWFilter) -> CIRAWDecoderVersion? {
+        guard !f.isLocalToneMapSupported else { return nil }
+        return f.supportedDecoderVersions.first { $0.rawValue == "9" || $0.rawValue == "9.dng" }
+    }
+
+    static func standardDecoderVersion(for f: CIRAWFilter) -> CIRAWDecoderVersion? {
+        f.supportedDecoderVersions.last { !$0.rawValue.hasPrefix("9") }
+    }
+
+    func supportsAIDenoise(for url: URL) -> Bool {
+        guard AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) else { return false }
+        return Self.raw9DecoderVersion(for: f) != nil
+    }
+
+    private func ensureRAW9Resources(for f: CIRAWFilter, version: CIRAWDecoderVersion) {
+        guard !raw9ResourcesReady.contains(version.rawValue) else { return }
+        if #available(macOS 27.0, *) {
+            let sem = DispatchSemaphore(value: 0)
+            var ok = false
+            _ = f.downloadResources(timeout: 30) { err in
+                ok = (err == nil)
+                sem.signal()
+            }
+            sem.wait()
+            if ok { raw9ResourcesReady.insert(version.rawValue) }
+        } else {
+            raw9ResourcesReady.insert(version.rawValue)
+        }
+    }
 
     func defaults(for url: URL) -> Params? {
         if AppModel.isRAW(url), let f = makeRAWFilter(url) {
@@ -1452,6 +1486,12 @@ actor Renderer {
         var img: CIImage
         switch src {
         case .raw(let f, let embeddedGM):
+            if p.aiDenoise, let v9 = Self.raw9DecoderVersion(for: f) {
+                if f.decoderVersion != v9 { f.decoderVersion = v9 }
+                ensureRAW9Resources(for: f, version: v9)
+            } else if f.decoderVersion.rawValue.hasPrefix("9"), let std = Self.standardDecoderVersion(for: f) {
+                f.decoderVersion = std
+            }
             f.exposure = Float(p.exposure)
             if embeddedGM != nil {
                 // Apple ProRAW DNG with embedded ISO 21496-1 Gain Map:

@@ -83,6 +83,7 @@ struct Params: Equatable, Sendable, Codable {
     // 细节
     var sharpness = 0.0
     var detail = 0.0
+    var aiDenoise = false
     var luminanceNR = 0.0
     var colorNR = 0.0
     var moire = 0.0
@@ -204,6 +205,10 @@ final class ImageItem: Identifiable {
     /// (macOS withdraws EDR headroom from inactive apps and its fallback washes colors out).
     var sdrFallback: [(source: CGImage, sdr: CGImage)] = []
     var lensProfileName: String?
+    var supportsAIDenoise = false
+    /// Preloaded HDR flag from XMP sidecar before full settings are loaded.
+    var cachedHDR = false
+    var isHDR: Bool { settingsLoaded ? params.hdr : cachedHDR }
     var state: ProcessState = .idle
     var histogram: Histogram?
     var templates: [String: CGImage] = [:]
