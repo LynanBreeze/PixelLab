@@ -662,7 +662,9 @@ actor Renderer {
         return l.outputImage?.cropped(to: CGRect(x: 0, y: 0, width: targetW, height: targetH)) ?? img
     }
 
-    func export(url: URL, params: Params, folder: URL, options o: ExportOptions) -> URL? {
+    func export(url: URL, params: Params, folder: URL, options o: ExportOptions,
+                onStage: (@Sendable (String) -> Void)? = nil) -> URL? {
+        onStage?(AppModel.isRAW(url) ? L("解码 RAW 图像…") : L("解码图像…"))
         let maskKey = maskCacheKey(url: url, params: params)
         let f: DecodeSource
         if AppModel.isRAW(url), let rawF = makeRAWFilter(url) {
@@ -679,6 +681,7 @@ actor Renderer {
             guard let raster = decodeRaster(url, maxLongEdge: nil) else { return nil }
             f = .raster(raster)
         }
+        onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
         guard var img = build(f, params, url: url, cacheKeyPrefix: maskKey) else { return nil }
         if o.size != .original {
             img = Self.lanczosDownscale(img, maxLongEdge: CGFloat(o.size.rawValue))
@@ -714,6 +717,7 @@ actor Renderer {
         if wantsHDR {
             // Materialize the HDR graph once (with HDR stats) before mutating `f` for SDR base,
             // avoiding redundant full-resolution RAW/Metal re-evaluations during Gain Map encoding.
+            onStage?(L("渲染全分辨率 HDR 图像…"))
             var needsHDRStats = true
             if let hdrCG = ctx.createCGImage(img, from: img.extent, format: .RGBAh,
                                              colorSpace: HDRPipeline.workingSpace,
@@ -722,6 +726,7 @@ actor Renderer {
                 needsHDRStats = false
             }
 
+            onStage?(L("生成 SDR 基图…"))
             var sdrParams = params
             sdrParams.hdr = false
             var sdrRaw = build(f, sdrParams, url: url, cacheKeyPrefix: maskKey) ?? img
@@ -741,6 +746,7 @@ actor Renderer {
                 // `writeDualGainMap`'s `encodeAppleISOGainMap` (single-pass, exact HDR_iOS17 pipeline).
                 // Direct HDR exports or custom GainMapParams reconstruct through Apple's ISO Gain Map first.
                 if !isGainMapExport || !params.gainMap.isIdentity {
+                    onStage?(L("合成 HDR Gain Map…"))
                     if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
                        let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdrBase, colorSpace: p3, quality: max(0.92, o.quality)) {
                         if params.gainMap.isIdentity,
@@ -770,6 +776,7 @@ actor Renderer {
             let pqName: CFString = o.colorSpace == .rec2020 ? CGColorSpace.itur_2100_PQ : CGColorSpace.displayP3_PQ
 
             let gmScale = (o.gainMapScale ?? params.gainMap.scale).scale
+            onStage?(L("编码并写入文件…"))
             switch o.format {
             case .jpeg:
                 return writeDualGainMap(hdrImg: hdrImg, sdrBase: sdrBaseForGainMap, to: out, type: .jpeg,
@@ -818,10 +825,12 @@ actor Renderer {
         }
 
         // SDR export (ProRAW uses edr=0 base matching Preview.app; standard RAW uses unified EDR + systemToneMap)
+        onStage?(L("渲染全分辨率 SDR 图像…"))
         var sdrImg = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey)
         if o.size != .original {
             sdrImg = Self.lanczosDownscale(sdrImg, maxLongEdge: CGFloat(o.size.rawValue))
         }
+        onStage?(L("编码并写入文件…"))
         if o.format == .exr {
             do {
                 try ctx.writeOpenEXRRepresentation(of: sdrImg.settingProperties(ciMeta), to: out, options: [:])

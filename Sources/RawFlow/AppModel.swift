@@ -1075,8 +1075,15 @@ final class AppModel {
         var out: [URL] = []
         for (n, item) in items.enumerated() {
             await RenderService.shared.ensureDefaults(item)
-            exportStatus = L("正在处理 %d/%d · %@", n + 1, items.count, item.name)
-            if let u = await Renderer.shared.export(url: item.url, params: item.params, folder: folder, options: options) {
+            let baseStatus = L("正在处理 %d/%d · %@", n + 1, items.count, item.name)
+            exportStatus = baseStatus
+            let onStage: @Sendable (String) -> Void = { [weak self] stage in
+                Task { @MainActor in
+                    guard let self, self.exporting else { return }
+                    self.exportStatus = "\(baseStatus) · \(stage)"
+                }
+            }
+            if let u = await Renderer.shared.export(url: item.url, params: item.params, folder: folder, options: options, onStage: onStage) {
                 out.append(u)
             }
             exportProgress = Double(n + 1) / Double(items.count)

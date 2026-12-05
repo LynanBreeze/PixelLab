@@ -471,3 +471,7 @@
 "疑似欠曝 · 建议 %+.2f EV" = "Likely underexposed · Suggest %+.2f EV";
 "曝光基本正常" = "Exposure looks balanced";
 "应用" = "Apply";
+"渲染全分辨率 HDR 图像…" = "Rendering full-res HDR image…";
+"生成 SDR 基图…" = "Generating SDR base image…";
+"渲染全分辨率 SDR 图像…" = "Rendering full-res SDR image…";
+"编码并写入文件…" = "Encoding and writing file…";
