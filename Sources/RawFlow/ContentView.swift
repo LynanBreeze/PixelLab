@@ -94,10 +94,10 @@ struct ContentView: View {
 
             HStack(spacing: 10) {
                 if !model.panelCollapsed {
-                    ToolPanel().padding(.top, 24)
+                    ToolPanel()
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
-                SideRail().padding(.top, 24)
+                SideRail()
             }
             .padding(.horizontal, 10)
         }

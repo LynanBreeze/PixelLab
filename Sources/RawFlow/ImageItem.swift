@@ -177,6 +177,8 @@ final class ImageItem: Identifiable {
     let id = UUID()
     let url: URL
     var name: String { url.deletingPathExtension().lastPathComponent }
+    /// Sony RAW (ARW/SRF/SR2): the only files the In-Camera looks are built for.
+    var isSonyRAW: Bool { ["arw", "srf", "sr2"].contains(url.pathExtension.lowercased()) }
 
     var params = Params() {
         didSet { if settingsLoaded, params != oldValue { SettingsStore.schedule(self) } }
@@ -196,6 +198,9 @@ final class ImageItem: Identifiable {
     var fullResPreview: CGImage?
     var fullResBefore: CGImage?
     var fullResLoading = false
+    /// SDR stand-ins for HDR preview images, shown while the app is in the background
+    /// (macOS withdraws EDR headroom from inactive apps and its fallback washes colors out).
+    var sdrFallback: [(source: CGImage, sdr: CGImage)] = []
     var lensProfileName: String?
     var state: ProcessState = .idle
     var histogram: Histogram?

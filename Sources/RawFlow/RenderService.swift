@@ -45,11 +45,43 @@ final class RenderService {
     /// When non-nil, previews composite a red rubylith overlay for the given mask layer.
     var maskOverlayID: UUID? = nil
 
+    // MARK: launch priority
+    // At launch the main preview gets the decoder, disk and GPU to itself; library
+    // thumbnails, metadata reads and Looks wait until it is on screen.
+    private var launchGateOpen = false
+    private var launchWaiters: [CheckedContinuation<Void, Never>] = []
+    private var launchTimeout: Task<Void, Never>?
+
+    /// Suspends until the first main preview has rendered (or a safety timeout passes).
+    func waitForLaunchPreview() async {
+        if launchGateOpen { return }
+        if launchTimeout == nil {
+            launchTimeout = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                self?.openLaunchGate()
+            }
+        }
+        await withCheckedContinuation { launchWaiters.append($0) }
+    }
+
+    /// Lets deferred background work run. Called once the first preview is done,
+    /// or right away when there is nothing to preview.
+    func openLaunchGate() {
+        guard !launchGateOpen else { return }
+        launchGateOpen = true
+        launchTimeout?.cancel()
+        launchTimeout = nil
+        let waiters = launchWaiters
+        launchWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
     func loadThumbnail(_ item: ImageItem) {
         guard item.thumbnail == nil, !thumbs.contains(item.id) else { return }
         thumbs.insert(item.id)
         let url = item.url
-        Task {
+        Task(priority: .utility) {
+            await waitForLaunchPreview()
             var r = await Task.detached(priority: .utility) { Renderer.embeddedThumbnail(url, maxEdge: 400) }.value
             if r == nil {
                 r = await Renderer.shared.fallbackThumbnail(url: url, maxEdge: 400)
@@ -100,6 +132,35 @@ final class RenderService {
         if edited { SettingsStore.schedule(item) }
     }
 
+    // MARK: background SDR fallback
+
+    /// Tone-maps the current HDR previews to SDR with our own tone mapper, so the photo
+    /// keeps its look while the app is inactive and EDR headroom is unavailable.
+    func prepareInactiveSDR(_ items: [ImageItem]) {
+        for item in items where item.params.hdr {
+            let sources = [item.preview, item.fullResPreview].compactMap { $0 }
+                .filter { s in !item.sdrFallback.contains { $0.source === s } }
+            guard !sources.isEmpty else { continue }
+            Task {
+                for s in sources {
+                    let src = Rendered(image: s)
+                    let out = await Task.detached(priority: .userInitiated) {
+                        Renderer.downscale(src.image, maxEdge: max(src.image.width, src.image.height))
+                            .map { Rendered(image: $0) }
+                    }.value
+                    guard let out else { continue }
+                    let live = [item.preview, item.fullResPreview].compactMap { $0 }
+                    item.sdrFallback = item.sdrFallback.filter { f in live.contains { $0 === f.source } }
+                        + [(source: s, sdr: out.image)]
+                }
+            }
+        }
+    }
+
+    func clearInactiveSDR(_ items: [ImageItem]) {
+        for item in items where !item.sdrFallback.isEmpty { item.sdrFallback = [] }
+    }
+
     func render(_ items: [ImageItem]) { items.forEach(request) }
 
     func request(_ item: ImageItem) {
@@ -109,10 +170,7 @@ final class RenderService {
         if item.preview == nil { item.state = .rendering(0.3) }
         Task {
             await ensureDefaults(item)
-            if item.before == nil, let d = item.defaults {
-                item.before = await Renderer.shared.preview(url: item.url, params: d)?.image
-                if item.preview == nil { item.state = .rendering(0.7) }
-            }
+            if item.preview == nil { item.state = .rendering(0.6) }
             var ok = true
             repeat {
                 pending.remove(id)
@@ -131,8 +189,15 @@ final class RenderService {
                     ok = false
                 }
             } while pending.contains(id)
-            inFlight.remove(id)
             item.state = ok ? .ready : .failed(L("无法解码"))
+            openLaunchGate()
+            if ok, NSApp?.isActive == false { prepareInactiveSDR([item]) }
+            // The unedited "before" image is only needed for compare, so it follows the preview.
+            if ok, item.before == nil, let d = item.defaults {
+                item.before = await Renderer.shared.preview(url: item.url, params: d, histogram: false)?.image
+            }
+            inFlight.remove(id)
+            if pending.contains(id) { request(item); return }
             if isZoomed, fullResOwner?.id == id { scheduleFullRes(item, debounceMs: 250) }
             scheduleTemplates(item)
         }
@@ -143,7 +208,8 @@ final class RenderService {
 
     func scheduleTemplates(_ item: ImageItem) {
         templateTasks[item.id]?.cancel()
-        templateTasks[item.id] = Task {
+        templateTasks[item.id] = Task(priority: .utility) {
+            await waitForLaunchPreview()
             try? await Task.sleep(for: .milliseconds(item.templates.isEmpty ? 0 : 400))
             if Task.isCancelled { return }
             let t = await Renderer.shared.templates(url: item.url, params: item.params)

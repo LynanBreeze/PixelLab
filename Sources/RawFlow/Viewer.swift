@@ -256,6 +256,7 @@ struct Viewer: View {
 }
 
 struct PhotoLayer: View {
+    @Environment(AppModel.self) private var model
     let item: ImageItem
     let split: Double?   // nil = no compare
     var hdr = false
@@ -270,14 +271,14 @@ struct PhotoLayer: View {
                     fit(before, hdr: false)
                         .frame(width: geo.size.width, height: geo.size.height)
                     if let after = afterImg {
-                        fit(after, hdr: hdr)
+                        display(after)
                             .frame(width: geo.size.width, height: geo.size.height)
                             .mask(alignment: .leading) {
                                 Rectangle().frame(width: geo.size.width * min(1, max(0, split)))
                             }
                     }
                 } else if let after = afterImg {
-                    fit(after, hdr: hdr)
+                    display(after)
                         .frame(width: geo.size.width, height: geo.size.height)
                 } else if let t = item.thumbnail {
                     Image(nsImage: t).resizable().scaledToFit()
@@ -286,6 +287,14 @@ struct PhotoLayer: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
+    }
+
+    /// In the background the HDR preview is swapped for its tone-mapped SDR stand-in.
+    func display(_ cg: CGImage) -> some View {
+        if hdr, !model.appActive, let sdr = item.sdrFallback.first(where: { $0.source === cg })?.sdr {
+            return fit(sdr, hdr: false)
+        }
+        return fit(cg, hdr: hdr)
     }
 
     func fit(_ cg: CGImage, hdr: Bool) -> some View {

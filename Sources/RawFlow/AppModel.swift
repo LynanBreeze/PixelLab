@@ -183,6 +183,8 @@ final class AppModel {
     var displayPotentialEV: Double = 0
     /// Incremented when returning from background so SwiftUI nudges EDR headroom.
     var edrRefreshTick = 0
+    /// False while another app is frontmost; HDR previews switch to their SDR stand-in.
+    var appActive = NSApp?.isActive ?? true
     var showInfo = UserDefaults.standard.bool(forKey: "overlay.info") {
         didSet { UserDefaults.standard.set(showInfo, forKey: "overlay.info") }
     }
@@ -265,6 +267,8 @@ final class AppModel {
                   FileManager.default.fileExists(atPath: u.path) else { continue }
             importFolder(u, remember: stale)
         }
+        // Nothing to preview: let thumbnails and metadata load right away.
+        if selection.isEmpty { RenderService.shared.openLaunchGate() }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let self { SettingsStore.flush(self.images) } }
@@ -332,6 +336,7 @@ final class AppModel {
         }
         if !added.isEmpty {
             Task.detached(priority: .utility) {
+                await RenderService.shared.waitForLaunchPreview()
                 for item in added {
                     let m = RatingStore.read(item.url)
                     let info = PhotoInfo.read(item.url)
@@ -669,10 +674,19 @@ final class AppModel {
                 nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self else { return }
+                        self.appActive = true
+                        RenderService.shared.clearInactiveSDR(self.images)
                         self.refreshDisplayEDR()
                         if self.selectedItems.contains(where: \.params.hdr) {
                             self.edrRefreshTick &+= 1
                         }
+                    }
+                },
+                nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.appActive = false
+                        RenderService.shared.prepareInactiveSDR(self.selectedItems)
                     }
                 },
                 nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in

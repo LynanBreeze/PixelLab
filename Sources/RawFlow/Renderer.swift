@@ -403,7 +403,9 @@ actor Renderer {
         guard let f = previewSource(url) else { return Templates(images: [:]) }
         let cs = CGColorSpace(name: CGColorSpace.displayP3)
         var out: [String: CGImage] = [:]
-        for s in Look.menu {
+        // In-Camera (Sony) looks are only offered on Sony RAW, so skip rendering them elsewhere.
+        let sony = ["arw", "srf", "sr2"].contains(url.pathExtension.lowercased())
+        for s in Look.menu where sony || !s.id.hasPrefix("sony_") {
             var p = params
             Look.switchTo(s.id, &p)
             guard let img = build(f, p) else { continue }

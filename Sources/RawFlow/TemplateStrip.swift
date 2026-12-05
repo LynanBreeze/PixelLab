@@ -23,21 +23,29 @@ struct TemplateStrip: View {
     var body: some View {
         let item = model.primarySelection
         let current = item?.params.style ?? "none"
+        // In-Camera looks are tuned for Sony RAW; other files only get Custom.
+        let cameraAvailable = item?.isSonyRAW ?? true
+        let shown: TemplateCategory = cameraAvailable ? category : .custom
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(L("调色模板")).font(.headline)
                 Spacer(minLength: 4)
-                Picker("", selection: $category) {
-                    ForEach(TemplateCategory.allCases) { c in
-                        Text(c.label).tag(c)
+                if cameraAvailable {
+                    Picker("", selection: $category) {
+                        ForEach(TemplateCategory.allCases) { c in
+                            Text(c.label).tag(c)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 112)
+                } else {
+                    Text(TemplateCategory.custom.label)
+                        .font(.callout).foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 112)
             }
 
-            if category == .camera {
+            if shown == .camera {
                 if let item, item.info?.hasEmbeddedPreview == true || !(item.info?.creativeLook.isEmpty ?? true) {
                     CameraLookRow(item: item)
                 }
@@ -60,6 +68,12 @@ struct TemplateStrip: View {
 
                 ScrollView {
                     LazyVStack(spacing: 4) {
+                        // ProRAW keeps its in-camera color match (Photographic Style / Smart HDR).
+                        if !cameraAvailable, let item,
+                           item.defaults?.cameraLook == true || item.params.cameraLook {
+                            CameraLookRow(item: item)
+                            Divider().padding(.vertical, 4)
+                        }
                         if !customLUTs.isEmpty {
                             ForEach(customLUTs) { lut in
                                 CustomLUTRow(lut: lut, item: item) {
