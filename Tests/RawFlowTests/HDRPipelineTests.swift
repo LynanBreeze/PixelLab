@@ -1936,4 +1936,37 @@ struct HDRPipelineTests {
         #expect(over.status == .overexposed)
         #expect(over.suggestedDeltaEV < -0.25)
     }
+
+    @Test("ActiveAdjustment collects changed params, applies non-destructive bypasses, and reconciles edits")
+    func activeAdjustmentsAndBypass() {
+        var base = Params()
+        base.temperature = 5200
+
+        var edited = base
+        edited.exposure = 0.75
+        edited.contrast = 0.2
+        edited.shadows = 0.15
+        let mask = MaskLayer(name: "Sky", kind: .linear)
+        edited.masks = [mask]
+
+        let items = ActiveAdjustment.collect(params: edited, base: base)
+        #expect(items.map(\.key) == [.exposure, .contrast, .shadows, .mask(mask.id)])
+
+        let bypassed: Set<AdjustmentKey> = [.exposure, .mask(mask.id)]
+        let effective = ActiveAdjustment.applyingBypasses(bypassed, to: edited, base: base)
+        #expect(effective.exposure == base.exposure)
+        #expect(effective.contrast == edited.contrast)
+        #expect(effective.shadows == edited.shadows)
+        #expect(effective.masks.first?.enabled == false)
+        // Original edited params remain intact
+        #expect(edited.exposure == 0.75)
+        #expect(edited.masks.first?.enabled == true)
+
+        // Editing exposure un-bypasses exposure while keeping mask bypassed
+        var next = edited
+        next.exposure = 1.1
+        var mutableBypassed = bypassed
+        ActiveAdjustment.reconcileBypasses(from: edited, to: next, bypassed: &mutableBypassed)
+        #expect(mutableBypassed == [.mask(mask.id)])
+    }
 }

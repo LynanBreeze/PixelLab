@@ -165,6 +165,7 @@ final class AppModel {
         for item in items {
             if let defaults = item.defaults {
                 item.params = defaults
+                item.bypassedAdjustments.removeAll()
             }
         }
         commitHistory(items: items, before: before, coalesce: nil,
@@ -183,6 +184,7 @@ final class AppModel {
         for item in items {
             if let opened = item.openedParams ?? item.defaults {
                 item.params = opened
+                item.bypassedAdjustments.removeAll()
             }
         }
         commitHistory(items: items, before: before, coalesce: nil,
@@ -1025,6 +1027,7 @@ final class AppModel {
         for item in selectedItems where item.canUndo {
             item.historyIndex -= 1
             item.params = item.history[item.historyIndex].params
+            item.bypassedAdjustments.removeAll()
             changed.append(item)
         }
         guard !changed.isEmpty else { return }
@@ -1038,6 +1041,7 @@ final class AppModel {
         for item in selectedItems where item.canRedo {
             item.historyIndex += 1
             item.params = item.history[item.historyIndex].params
+            item.bypassedAdjustments.removeAll()
             changed.append(item)
         }
         guard !changed.isEmpty else { return }
@@ -1050,7 +1054,42 @@ final class AppModel {
         guard item.history.indices.contains(index), index != item.historyIndex else { return }
         item.historyIndex = index
         item.params = item.history[index].params
+        item.bypassedAdjustments.removeAll()
         lastCoalesceKey = nil
+        syncOverlaySelectionAfterRestore()
+        RenderService.shared.render([item])
+    }
+
+    func toggleAdjustmentBypass(_ key: AdjustmentKey, for item: ImageItem) {
+        if item.bypassedAdjustments.contains(key) {
+            item.bypassedAdjustments.remove(key)
+        } else {
+            item.bypassedAdjustments.insert(key)
+        }
+        RenderService.shared.render([item])
+    }
+
+    func setAllAdjustmentsBypassed(_ bypassed: Bool, for item: ImageItem) {
+        if bypassed {
+            item.bypassedAdjustments = Set(item.activeAdjustments.map(\.key))
+        } else {
+            item.bypassedAdjustments.removeAll()
+        }
+        RenderService.shared.render([item])
+    }
+
+    func resetSingleAdjustment(_ adjustment: ActiveAdjustmentItem, for item: ImageItem) {
+        let before = snapshot([item])
+        let base = item.defaults ?? Params()
+        ActiveAdjustment.resetSingle(adjustment.key, in: &item.params, to: base)
+        item.bypassedAdjustments.remove(adjustment.key)
+        commitHistory(
+            items: [item],
+            before: before,
+            coalesce: nil,
+            title: L("还原 %@", adjustment.title),
+            icon: adjustment.icon
+        )
         syncOverlaySelectionAfterRestore()
         RenderService.shared.render([item])
     }

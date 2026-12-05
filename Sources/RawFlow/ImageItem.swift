@@ -182,7 +182,12 @@ final class ImageItem: Identifiable {
     var isSonyRAW: Bool { ["arw", "srf", "sr2"].contains(url.pathExtension.lowercased()) }
 
     var params = Params() {
-        didSet { if settingsLoaded, params != oldValue { SettingsStore.schedule(self) } }
+        didSet {
+            if settingsLoaded, params != oldValue { SettingsStore.schedule(self) }
+            if !bypassedAdjustments.isEmpty, params != oldValue {
+                ActiveAdjustment.reconcileBypasses(from: oldValue, to: params, bypassed: &bypassedAdjustments)
+            }
+        }
     }
     /// True once saved settings (or the as-shot defaults) are in `params`;
     /// changes after that are written to the sidecar.
@@ -223,6 +228,19 @@ final class ImageItem: Identifiable {
     var history: [HistoryEntry] = []
     /// Index of the currently active state in `history`.
     var historyIndex: Int = -1
+    /// Transient per-adjustment bypass flags for before/after comparison in History.
+    var bypassedAdjustments: Set<AdjustmentKey> = []
+
+    /// Active adjustments relative to `defaults` (or `Params()` before decode finishes).
+    var activeAdjustments: [ActiveAdjustmentItem] {
+        ActiveAdjustment.collect(params: params, base: defaults ?? Params())
+    }
+
+    /// Parameters with any bypassed adjustments reverted to `defaults` for preview rendering.
+    var effectiveParams: Params {
+        guard !bypassedAdjustments.isEmpty else { return params }
+        return ActiveAdjustment.applyingBypasses(bypassedAdjustments, to: params, base: defaults ?? Params())
+    }
 
     var canUndo: Bool { historyIndex > 0 }
     var canRedo: Bool { historyIndex >= 0 && historyIndex < history.count - 1 }

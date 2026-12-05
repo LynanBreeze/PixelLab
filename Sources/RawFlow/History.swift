@@ -248,6 +248,11 @@ enum HistoryDescriber {
 /// Adobe-style per-photo operation history popover attached to the right side rail.
 struct HistoryPopoverView: View {
     @Environment(AppModel.self) var model
+    @State private var tab: Tab = .timeline
+
+    private enum Tab: Hashable {
+        case timeline, active
+    }
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -256,13 +261,22 @@ struct HistoryPopoverView: View {
     }()
 
     var body: some View {
+        let active = model.primarySelection?.activeAdjustments ?? []
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header(activeCount: active.count)
+            tabBar(activeCount: active.count)
             Divider()
             if let item = model.primarySelection {
-                historyList(for: item)
-                Divider()
-                footer(for: item)
+                switch tab {
+                case .timeline:
+                    historyList(for: item)
+                    Divider()
+                    footer(for: item)
+                case .active:
+                    activeList(for: item, items: active)
+                    Divider()
+                    activeFooter(for: item, items: active)
+                }
             } else {
                 ContentUnavailableView(
                     L("未选择照片"),
@@ -272,16 +286,34 @@ struct HistoryPopoverView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 300, height: 400)
+        .frame(width: 312, height: 420)
     }
 
-    private var header: some View {
+    private func tabBar(activeCount: Int) -> some View {
+        Picker("", selection: $tab) {
+            Text(L("操作历史")).tag(Tab.timeline)
+            Text(activeCount > 0 ? L("生效调整 (%d)", activeCount) : L("生效调整")).tag(Tab.active)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+    }
+
+    private func header(activeCount: Int) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(L("历史记录")).font(.headline)
-                    if let item = model.primarySelection, !item.history.isEmpty {
+                    if tab == .timeline, let item = model.primarySelection, !item.history.isEmpty {
                         Text("\(item.historyIndex + 1)/\(item.history.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.quaternary.opacity(0.6), in: Capsule())
+                    } else if tab == .active, activeCount > 0 {
+                        Text("\(activeCount)")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
@@ -298,7 +330,7 @@ struct HistoryPopoverView: View {
                 }
             }
             Spacer(minLength: 4)
-            if let item = model.primarySelection, item.history.count > 1 {
+            if tab == .timeline, let item = model.primarySelection, item.history.count > 1 {
                 Button {
                     model.clearHistory(for: item)
                 } label: {
@@ -308,6 +340,17 @@ struct HistoryPopoverView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help(L("清空历史记录（保留当前状态）"))
+            } else if tab == .active, let item = model.primarySelection, activeCount > 0 {
+                let anyBypassed = !item.bypassedAdjustments.isEmpty
+                Button {
+                    model.setAllAdjustmentsBypassed(!anyBypassed, for: item)
+                } label: {
+                    Image(systemName: anyBypassed ? "eye" : "eye.slash")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(anyBypassed ? Color.accentColor : .secondary)
+                .help(anyBypassed ? L("全部开启") : L("全部关闭对比"))
             }
         }
         .padding(.horizontal, 14)
@@ -427,6 +470,133 @@ struct HistoryPopoverView: View {
                 .foregroundStyle(item.canRedo ? .primary : .tertiary)
                 .disabled(!item.canRedo)
                 .help(L("重做 ⇧⌘Z"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
+    @ViewBuilder
+    private func activeList(for item: ImageItem, items: [ActiveAdjustmentItem]) -> some View {
+        if items.isEmpty {
+            ContentUnavailableView(
+                L("暂无生效调整"),
+                systemImage: "slider.horizontal.3",
+                description: Text(L("当前照片与原始状态一致"))
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(AdjustmentCategory.allCases) { cat in
+                        let catItems = items.filter { $0.category == cat }
+                        if !catItems.isEmpty {
+                            Text(cat.label)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .textCase(.uppercase)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 6)
+                                .padding(.bottom, 2)
+                            ForEach(catItems) { adj in
+                                activeRow(adj: adj, item: item)
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+
+    private func activeRow(adj: ActiveAdjustmentItem, item: ImageItem) -> some View {
+        let isBypassed = item.bypassedAdjustments.contains(adj.key)
+
+        return Button {
+            model.toggleAdjustmentBypass(adj.key, for: item)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isBypassed ? "eye.slash" : "eye")
+                    .font(.system(size: 11.5))
+                    .frame(width: 16)
+                    .foregroundStyle(isBypassed ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+
+                Image(systemName: adj.icon)
+                    .font(.system(size: 11))
+                    .frame(width: 15)
+                    .foregroundStyle(isBypassed ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary))
+
+                Text(adj.title)
+                    .font(.system(size: 12.5, weight: isBypassed ? .regular : .medium))
+                    .strikethrough(isBypassed, color: .secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let detail = adj.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(isBypassed ? .tertiary : .secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background {
+                if !isBypassed {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                }
+            }
+            .contentShape(Rectangle())
+            .opacity(isBypassed ? 0.5 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                model.toggleAdjustmentBypass(adj.key, for: item)
+            } label: {
+                Label(isBypassed ? L("开启此调整") : L("关闭此调整对比"), systemImage: isBypassed ? "eye" : "eye.slash")
+            }
+            Divider()
+            Button(role: .destructive) {
+                model.resetSingleAdjustment(adj, for: item)
+            } label: {
+                Label(L("还原此项"), systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    private func activeFooter(for item: ImageItem, items: [ActiveAdjustmentItem]) -> some View {
+        let bypassedCount = items.filter { item.bypassedAdjustments.contains($0.key) }.count
+        return HStack {
+            if bypassedCount > 0 {
+                Text(L("已暂停 %d/%d 项对比中", bypassedCount, items.count))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(L("点击小眼睛可关闭调整对比效果"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            if !items.isEmpty {
+                let anyBypassed = bypassedCount > 0
+                Button {
+                    model.setAllAdjustmentsBypassed(!anyBypassed, for: item)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: anyBypassed ? "eye" : "eye.slash")
+                            .font(.system(size: 10.5))
+                        Text(anyBypassed ? L("全部开启") : L("全部关闭"))
+                            .font(.caption2.weight(.medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary.opacity(0.6), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(anyBypassed ? Color.accentColor : .secondary)
             }
         }
         .padding(.horizontal, 12)

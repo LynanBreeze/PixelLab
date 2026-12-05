@@ -379,7 +379,7 @@ struct ZoomedPhoto: View {
                 }
                 return nil
             }()
-            PhotoLayer(item: item, split: split, hdr: item.params.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots, preferFullRes: zoomed)
+            PhotoLayer(item: item, split: split, hdr: item.effectiveParams.hdr && !model.sdrProof && !model.showGainMapMask && !model.visualizeSpots, preferFullRes: zoomed)
                 .id(model.edrRefreshTick)
                 .frame(width: size.width, height: size.height)
                 .scaleEffect(liveScale)

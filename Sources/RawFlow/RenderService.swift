@@ -48,7 +48,7 @@ final class RenderService {
 
     private func signature(for item: ImageItem) -> RenderSignature {
         RenderSignature(
-            params: item.params,
+            params: item.effectiveParams,
             skip: skip,
             sdrProof: sdrProof,
             showGainMapMask: showGainMapMask,
@@ -206,7 +206,7 @@ final class RenderService {
     /// Tone-maps the current HDR previews to SDR with our own tone mapper, so the photo
     /// keeps its look while the app is inactive and EDR headroom is unavailable.
     func prepareInactiveSDR(_ items: [ImageItem]) {
-        for item in items where item.params.hdr {
+        for item in items where item.effectiveParams.hdr {
             let sources = [item.preview, item.fullResPreview].compactMap { $0 }
                 .filter { s in !item.sdrFallback.contains { $0.source === s } }
             guard !sources.isEmpty else { continue }
