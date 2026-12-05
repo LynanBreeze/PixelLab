@@ -126,6 +126,7 @@ struct TemplateStrip: View {
         customLUTs = CustomLUTStore.shared.list()
         if let first = added.first {
             model.mutate {
+                if $0.style != "none" || $0.styleAmount != 1 { Look.switchTo("none", &$0) }
                 $0.customLUT = first.id
                 $0.customLUTAmount = 1.0
             }
@@ -348,6 +349,7 @@ private struct CustomLUTRow: View {
                 if $0.customLUT == lut.id {
                     $0.customLUT = ""
                 } else {
+                    if $0.style != "none" || $0.styleAmount != 1 { Look.switchTo("none", &$0) }
                     $0.customLUT = lut.id
                     if $0.customLUTAmount <= 0.01 { $0.customLUTAmount = 1.0 }
                 }
