@@ -48,11 +48,7 @@ actor Renderer {
         }
         return CIContext(options: opts)
     }()
-    private static let sdrDownscaleCtx = CIContext(options: [
-        .workingColorSpace: HDRPipeline.workingSpace,
-        .workingFormat: CIFormat.RGBAh,
-        .cacheIntermediates: false,
-    ])
+    private static var sdrDownscaleCtx: CIContext { HDRPipeline.sharedNonCachingContext }
     private struct RasterSource {
         let sdr: CIImage
         let hdr: CIImage?
@@ -99,6 +95,8 @@ actor Renderer {
 
     private var filters: [URL: CIRAWFilter] = [:]
     private var order: [URL] = []
+    private var initialDefaultsCache: [URL: Params] = [:]
+    private var aiDenoiseCache: [URL: Bool] = [:]
     private var embeddedGainMapCache: [URL: EmbeddedGainMap?] = [:]
     private var rasterCache: [URL: RasterSource] = [:]
     private var rasterOrder: [URL] = []
@@ -136,9 +134,28 @@ actor Renderer {
         f.supportedDecoderVersions.last { !$0.rawValue.hasPrefix("9") }
     }
 
+    struct PreparedMetadata: Sendable {
+        let defaults: Params
+        let lensProfileName: String?
+        let supportsAIDenoise: Bool
+    }
+
+    /// Single-hop metadata preparation that shares the cached preview `CIRAWFilter`
+    /// instead of instantiating `CIRAWFilter` separately for defaults, AI denoise, and preview.
+    func prepareMetadata(for url: URL) -> PreparedMetadata? {
+        guard let d = defaults(for: url) else { return nil }
+        return PreparedMetadata(
+            defaults: d,
+            lensProfileName: LensfunDB.shared.match(url: url)?.lensName,
+            supportsAIDenoise: supportsAIDenoise(for: url)
+        )
+    }
+
     func supportsAIDenoise(for url: URL) -> Bool {
-        guard AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) else { return false }
-        return Self.raw9DecoderVersion(for: f) != nil
+        if let cached = aiDenoiseCache[url] { return cached }
+        guard AppModel.isRAW(url) else { return false }
+        _ = previewFilter(url)
+        return aiDenoiseCache[url] ?? false
     }
 
     private func ensureRAW9Resources(for f: CIRAWFilter, version: CIRAWDecoderVersion) {
@@ -157,30 +174,36 @@ actor Renderer {
         }
     }
 
-    func defaults(for url: URL) -> Params? {
-        if AppModel.isRAW(url), let f = makeRAWFilter(url) {
-            var p = Params()
-            p.temperature = Double(f.neutralTemperature)
-            p.tint = Double(f.neutralTint)
-            p.contrast = 0
-            p.boost = Double(f.boostAmount)
-            p.sharpness = 0   // no sharpening unless the user asks for it
-            p.detail = f.isDetailSupported ? Double(f.detailAmount) : 0.5
-            p.luminanceNR = Double(f.luminanceNoiseReductionAmount)
-            p.colorNR = Double(f.colorNoiseReductionAmount)
-            p.moire = Double(f.moireReductionAmount)
-            p.lensCorrection = f.isLensCorrectionEnabled || (LensfunDB.shared.match(url: url) != nil)
-            if let gm = embeddedGainMap(for: url) {
-                if gm.alternateHeadroom > 2.0 {
-                    p.hdrHeadroom = min(4.0, (Double(gm.alternateHeadroom) * 10.0).rounded(.up) / 10.0)
-                }
-                if f.isLocalToneMapSupported && CameraLookMatcher.hasEmbeddedPreview(url) {
-                    // Apple ProRAW embeds Photographic Style / Smart HDR tone & color in its
-                    // preview JPEG and computes the ISO Gain Map strictly against that preview.
-                    p.cameraLook = true
-                }
+    private func snapshotRAWDefaults(from f: CIRAWFilter, url: URL) -> Params {
+        var p = Params()
+        p.temperature = Double(f.neutralTemperature)
+        p.tint = Double(f.neutralTint)
+        p.contrast = 0
+        p.boost = Double(f.boostAmount)
+        p.sharpness = 0   // no sharpening unless the user asks for it
+        p.detail = f.isDetailSupported ? Double(f.detailAmount) : 0.5
+        p.luminanceNR = Double(f.luminanceNoiseReductionAmount)
+        p.colorNR = Double(f.colorNoiseReductionAmount)
+        p.moire = Double(f.moireReductionAmount)
+        p.lensCorrection = f.isLensCorrectionEnabled || (LensfunDB.shared.match(url: url) != nil)
+        if let gm = embeddedGainMap(for: url) {
+            if gm.alternateHeadroom > 2.0 {
+                p.hdrHeadroom = min(4.0, (Double(gm.alternateHeadroom) * 10.0).rounded(.up) / 10.0)
             }
-            return p
+            if f.isLocalToneMapSupported && CameraLookMatcher.hasEmbeddedPreview(url) {
+                // Apple ProRAW embeds Photographic Style / Smart HDR tone & color in its
+                // preview JPEG and computes the ISO Gain Map strictly against that preview.
+                p.cameraLook = true
+            }
+        }
+        return p
+    }
+
+    func defaults(for url: URL) -> Params? {
+        if let cached = initialDefaultsCache[url] { return cached }
+        if AppModel.isRAW(url) {
+            guard previewFilter(url) != nil else { return nil }
+            return initialDefaultsCache[url]
         }
         guard CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) != nil else { return nil }
         var p = Params()
@@ -194,6 +217,7 @@ actor Renderer {
         p.colorNR = 0
         p.moire = 0
         p.lensCorrection = (LensfunDB.shared.match(url: url) != nil)
+        initialDefaultsCache[url] = p
         return p
     }
 
@@ -216,6 +240,12 @@ actor Renderer {
             return f
         }
         guard let f = makeRAWFilter(url) else { return nil }
+        if initialDefaultsCache[url] == nil {
+            initialDefaultsCache[url] = snapshotRAWDefaults(from: f, url: url)
+        }
+        if aiDenoiseCache[url] == nil {
+            aiDenoiseCache[url] = Self.raw9DecoderVersion(for: f) != nil
+        }
         let long = max(f.nativeSize.width, f.nativeSize.height, 1)
         // CIRAWFilter falls back to a noticeably softer half-res pre-demosaic bin when scaleFactor <= 0.5;
         // keep scaleFactor > 0.5 (up to 3840px, or previewLongEdgePx on 5K/6K displays) for crisp Retina previews.
@@ -416,6 +446,7 @@ actor Renderer {
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
                  maskOverlayID: UUID? = nil, fullRes: Bool = false,
+                 interactiveHDR: Bool = false,
                  onStage: (@Sendable (String) -> Void)? = nil) -> Rendered? {
         onStage?(fullRes ? L("解码全分辨率图像…") : (AppModel.isRAW(url) ? L("解码 RAW 图像…") : L("解码图像…")))
         guard let f = fullRes ? fullResSource(url) : previewSource(url) else { return nil }
@@ -445,6 +476,18 @@ actor Renderer {
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
         if params.hdr && (gainMapMask || !sdrProof) {
+            // Fast single-pass HDR path during interactive edits: skips the redundant SDR rebuild
+            // and ISO Gain Map JPEG encode/decode; RenderService refines after edits settle.
+            if interactiveHDR && !gainMapMask && params.gainMap.isIdentity {
+                onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
+                guard var finalImg = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
+                onStage?(L("渲染 HDR 预览…"))
+                if let ov = overlayMask { finalImg = MaskPipeline.applyOverlay(finalImg, mask: ov, cacheKeyPrefix: maskKey) }
+                guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
+                                                 colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
+                else { return nil }
+                return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
+            }
             guard let entry = gainMapPreviewEntry(for: f, url: url, params: params,
                                                   maskKey: maskKey, skip: skip, fullRes: fullRes, onStage: onStage)
             else { return nil }
@@ -521,30 +564,36 @@ actor Renderer {
         return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: params.hdr) : nil)
     }
 
+    /// Renders a single look preview thumbnail for `lookID`, allowing callers to yield
+    /// the Renderer actor between templates so interactive previews are never blocked.
+    func template(url: URL, params: Params, lookID: String) -> Rendered? {
+        guard let f = previewSource(url) else { return nil }
+        var p = params
+        Look.switchTo(lookID, &p)
+        guard let img = build(f, p) else { return nil }
+        let k = 260 / max(img.extent.width, img.extent.height)
+        let small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
+        if p.hdr {
+            guard let cg = ctx.createCGImage(small, from: small.extent.integral, format: .RGBAh,
+                                             colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true) else { return nil }
+            return Rendered(image: cg)
+        } else {
+            let cs = CGColorSpace(name: CGColorSpace.displayP3)
+            let mapped = HDRPipeline.toneMapToSDR(small, ctx: ctx)
+            guard let cg = ctx.createCGImage(mapped, from: mapped.extent.integral, format: .RGBA8, colorSpace: cs, deferred: false) else { return nil }
+            return Rendered(image: cg)
+        }
+    }
+
     /// Small previews of every look on this image: its own edits with the
     /// current look swapped for each template, rendered through the normal graph.
     func templates(url: URL, params: Params) -> Templates {
-        guard let f = previewSource(url) else { return Templates(images: [:]) }
-        let cs = CGColorSpace(name: CGColorSpace.displayP3)
         var out: [String: CGImage] = [:]
         // In-Camera (Sony) looks are only offered on Sony RAW, so skip rendering them elsewhere.
         let sony = ["arw", "srf", "sr2"].contains(url.pathExtension.lowercased())
         for s in Look.menu where sony || !s.id.hasPrefix("sony_") {
-            var p = params
-            Look.switchTo(s.id, &p)
-            guard let img = build(f, p) else { continue }
-            let k = 260 / max(img.extent.width, img.extent.height)
-            let small = img.transformed(by: CGAffineTransform(scaleX: k, y: k))
-            if p.hdr {
-                if let cg = ctx.createCGImage(small, from: small.extent.integral, format: .RGBAh,
-                                              colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true) {
-                    out[s.id] = cg
-                }
-            } else {
-                let mapped = HDRPipeline.toneMapToSDR(small, ctx: ctx)
-                if let cg = ctx.createCGImage(mapped, from: mapped.extent.integral, format: .RGBA8, colorSpace: cs, deferred: false) {
-                    out[s.id] = cg
-                }
+            if let r = template(url: url, params: params, lookID: s.id) {
+                out[s.id] = r.image
             }
         }
         return Templates(images: out)

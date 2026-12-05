@@ -26,6 +26,7 @@ final class AppModel {
     var selection: Set<UUID> = [] {
         didSet {
             guard selection != oldValue else { return }
+            RenderService.shared.activeSelectionIDs = selection
             selectedHealSpotID = nil
             selectedMaskID = nil
             syncMaskOverlay(rerender: false)
@@ -385,22 +386,68 @@ final class AppModel {
     }
 
     private func addImageFiles(_ files: [URL]) {
+        var existing = Set(images.map(\.url))
         var added: [ImageItem] = []
-        for f in files where !images.contains(where: { $0.url == f }) {
+        for f in files where existing.insert(f).inserted {
             let item = ImageItem(url: f)
             images.append(item)
             added.append(item)
         }
         if !added.isEmpty {
+            let work: [(item: ImageItem, url: URL)] = added.map { ($0, $0.url) }
             Task.detached(priority: .utility) {
                 await RenderService.shared.waitForLaunchPreview()
-                for item in added {
-                    let m = RatingStore.read(item.url)
-                    let hdr = SettingsStore.readHDR(item.url)
-                    let info = PhotoInfo.read(item.url)
+                struct LoadedMeta: @unchecked Sendable {
+                    let item: ImageItem
+                    let marks: RatingStore.Marks
+                    let hdr: Bool
+                    let info: PhotoInfo
+                }
+                let maxConcurrency = 4
+                let batchSize = 20
+                var batch: [LoadedMeta] = []
+                batch.reserveCapacity(batchSize)
+                await withTaskGroup(of: LoadedMeta.self) { group in
+                    var nextIndex = 0
+                    func enqueueNext() {
+                        guard nextIndex < work.count else { return }
+                        let entry = work[nextIndex]
+                        nextIndex += 1
+                        group.addTask(priority: .utility) {
+                            let (marks, hdr) = RatingStore.readSidecarAndHDR(entry.url)
+                            let info = PhotoInfo.read(entry.url)
+                            return LoadedMeta(item: entry.item, marks: marks, hdr: hdr, info: info)
+                        }
+                    }
+                    for _ in 0..<min(maxConcurrency, work.count) { enqueueNext() }
+                    for await res in group {
+                        batch.append(res)
+                        enqueueNext()
+                        if batch.count >= batchSize {
+                            let flush = batch
+                            batch.removeAll(keepingCapacity: true)
+                            await MainActor.run {
+                                for r in flush {
+                                    r.item.rating = r.marks.rating
+                                    r.item.flag = r.marks.flag
+                                    r.item.label = r.marks.label
+                                    r.item.info = r.info
+                                    r.item.cachedHDR = r.hdr
+                                }
+                            }
+                        }
+                    }
+                }
+                if !batch.isEmpty {
+                    let flush = batch
                     await MainActor.run {
-                        item.rating = m.rating; item.flag = m.flag; item.label = m.label; item.info = info
-                        item.cachedHDR = hdr
+                        for r in flush {
+                            r.item.rating = r.marks.rating
+                            r.item.flag = r.marks.flag
+                            r.item.label = r.marks.label
+                            r.item.info = r.info
+                            r.item.cachedHDR = r.hdr
+                        }
                     }
                 }
             }
@@ -592,18 +639,19 @@ final class AppModel {
 
     // MARK: stars and flags
 
-    /// Applies to every selected photo and writes each one's XMP sidecar.
+    /// Applies to every selected photo and writes each one's XMP sidecar asynchronously.
     func setRating(_ r: Int, for items: [ImageItem]? = nil) {
-        for i in items ?? selectedItems {
-            i.rating = i.rating == r && (items ?? selectedItems).count == 1 ? 0 : r
-            RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
+        let list = items ?? selectedItems
+        for i in list {
+            i.rating = i.rating == r && list.count == 1 ? 0 : r
+            RatingStore.writeAsync(i.url, rating: i.rating, flag: i.flag, label: i.label)
         }
     }
 
     func setFlag(_ f: Flag, for items: [ImageItem]? = nil) {
         for i in items ?? selectedItems {
             i.flag = f
-            RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
+            RatingStore.writeAsync(i.url, rating: i.rating, flag: i.flag, label: i.label)
         }
     }
 
@@ -612,7 +660,7 @@ final class AppModel {
         let list = items ?? selectedItems
         for i in list {
             i.label = i.label == l && list.count == 1 ? .none : l
-            RatingStore.write(i.url, rating: i.rating, flag: i.flag, label: i.label)
+            RatingStore.writeAsync(i.url, rating: i.rating, flag: i.flag, label: i.label)
         }
     }
 

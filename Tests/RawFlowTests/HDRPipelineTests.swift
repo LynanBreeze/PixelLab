@@ -141,7 +141,8 @@ struct HDRPipelineTests {
         #expect(hist.sdrOnly.l.count == 120)
 
         let scopes = try #require(Scopes.compute(hdrPrev.image, hdr: true))
-        #expect(scopes.histogram.l.count == 180)
+        let scopeHist = try #require(scopes.histogram)
+        #expect(scopeHist.l.count == 180)
 
         let down = try #require(Renderer.downscale(hdrPrev.image, maxEdge: 400))
         #expect(down.bitsPerComponent == 8)

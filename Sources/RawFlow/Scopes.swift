@@ -17,10 +17,10 @@ enum ScopeKind: String, CaseIterable, Identifiable {
 }
 
 struct ScopeImages: @unchecked Sendable {
-    let waveform: CGImage
-    let parade: CGImage
-    let vector: CGImage
-    let histogram: Histogram
+    let waveform: CGImage?
+    let parade: CGImage?
+    let vector: CGImage?
+    let histogram: Histogram?
 }
 
 enum Scopes {
@@ -39,15 +39,22 @@ enum Scopes {
         return CGPoint(x: 0.5 + cb, y: 0.5 - cr)
     }
 
-    static func compute(_ cg: CGImage, hdr: Bool = false) -> ScopeImages? {
+    static func compute(_ cg: CGImage, hdr: Bool = false, kinds: Set<ScopeKind> = Set(ScopeKind.allCases)) -> ScopeImages? {
+        guard !kinds.isEmpty else { return ScopeImages(waveform: nil, parade: nil, vector: nil, histogram: nil) }
+        let needWave = kinds.contains(.waveform)
+        let needParade = kinds.contains(.parade)
+        let needVector = kinds.contains(.vectorscope)
+        let needHist = kinds.contains(.histogram)
+
         let w = min(360, cg.width), h = max(1, w * cg.height / max(1, cg.width))
         let L = levels, V = vsize
-        var wave = [Float](repeating: 0, count: w * L)
-        var par = [[Float]](repeating: [Float](repeating: 0, count: w * L), count: 3)
-        var vc = [Float](repeating: 0, count: V * V)
+        var wave = needWave ? [Float](repeating: 0, count: w * L) : []
+        var par = needParade ? [[Float]](repeating: [Float](repeating: 0, count: w * L), count: 3) : []
+        var vc = needVector ? [Float](repeating: 0, count: V * V) : []
         var vr = vc, vg = vc, vb = vc
         let sdrBins = hdr ? 120 : 128, hdrBins = hdr ? 60 : 0, totalBins = sdrBins + hdrBins
-        var hr = [Float](repeating: 0, count: totalBins), hg = hr, hb = hr, hl = hr
+        var hr = needHist ? [Float](repeating: 0, count: totalBins) : []
+        var hg = hr, hb = hr, hl = hr
         var maxLin = 1.0
         var hdrPixels = 0
 
@@ -77,32 +84,39 @@ enum Scopes {
                 for x in 0..<w {
                     let i = (y * w + x) * 4
                     let r = Double(px[i]), g = Double(px[i + 1]), b = Double(px[i + 2])
-                    let Y = max(0.0, 0.2289746 * r + 0.6917385 * g + 0.0792869 * b)
-                    let mx = max(r, max(g, b))
-                    if mx > 1.0 { hdrPixels += 1 }
-                    if mx > maxLin { maxLin = mx }
-
-                    let ly = min(L - 1, max(0, Int(mapHDR(Y) * Double(L - 1))))
-                    let ry = min(L - 1, max(0, Int(mapHDR(r) * Double(L - 1))))
-                    let gy = min(L - 1, max(0, Int(mapHDR(g) * Double(L - 1))))
-                    let by = min(L - 1, max(0, Int(mapHDR(b) * Double(L - 1))))
-                    wave[(L - 1 - ly) * w + x] += 1
-                    par[0][(L - 1 - ry) * w + x] += 1
-                    par[1][(L - 1 - gy) * w + x] += 1
-                    par[2][(L - 1 - by) * w + x] += 1
-
-                    let rp = max(0.0, HDRPipeline.linearToPerceptual(r))
-                    let gp = max(0.0, HDRPipeline.linearToPerceptual(g))
-                    let bp = max(0.0, HDRPipeline.linearToPerceptual(b))
-                    let mp = max(1.0, max(rp, max(gp, bp)))
-                    let rn = rp / mp, gn = gp / mp, bn = bp / mp
-                    let (_, cb, cr) = ycc(rn, gn, bn)
-                    let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V))))
-                    let vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
-                    let vi = vy * V + vx
-                    vc[vi] += 1; vr[vi] += Float(rn); vg[vi] += Float(gn); vb[vi] += Float(bn)
-
-                    hr[hbin(r)] += 1; hg[hbin(g)] += 1; hb[hbin(b)] += 1; hl[hbin(Y)] += 1
+                    if needWave || needHist {
+                        let Y = max(0.0, 0.2289746 * r + 0.6917385 * g + 0.0792869 * b)
+                        if needWave {
+                            let ly = min(L - 1, max(0, Int(mapHDR(Y) * Double(L - 1))))
+                            wave[(L - 1 - ly) * w + x] += 1
+                        }
+                        if needHist {
+                            let mx = max(r, max(g, b))
+                            if mx > 1.0 { hdrPixels += 1 }
+                            if mx > maxLin { maxLin = mx }
+                            hr[hbin(r)] += 1; hg[hbin(g)] += 1; hb[hbin(b)] += 1; hl[hbin(Y)] += 1
+                        }
+                    }
+                    if needParade {
+                        let ry = min(L - 1, max(0, Int(mapHDR(r) * Double(L - 1))))
+                        let gy = min(L - 1, max(0, Int(mapHDR(g) * Double(L - 1))))
+                        let by = min(L - 1, max(0, Int(mapHDR(b) * Double(L - 1))))
+                        par[0][(L - 1 - ry) * w + x] += 1
+                        par[1][(L - 1 - gy) * w + x] += 1
+                        par[2][(L - 1 - by) * w + x] += 1
+                    }
+                    if needVector {
+                        let rp = max(0.0, HDRPipeline.linearToPerceptual(r))
+                        let gp = max(0.0, HDRPipeline.linearToPerceptual(g))
+                        let bp = max(0.0, HDRPipeline.linearToPerceptual(b))
+                        let mp = max(1.0, max(rp, max(gp, bp)))
+                        let rn = rp / mp, gn = gp / mp, bn = bp / mp
+                        let (_, cb, cr) = ycc(rn, gn, bn)
+                        let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V))))
+                        let vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
+                        let vi = vy * V + vx
+                        vc[vi] += 1; vr[vi] += Float(rn); vg[vi] += Float(gn); vb[vi] += Float(bn)
+                    }
                 }
             }
         } else {
@@ -122,17 +136,28 @@ enum Scopes {
                     let i = (y * w + x) * 4
                     let r = Int(px[i]), g = Int(px[i + 1]), b = Int(px[i + 2])
                     let rf = Double(r) / 255, gf = Double(g) / 255, bf = Double(b) / 255
-                    let (yl, cb, cr) = ycc(rf, gf, bf)
-                    let ly = min(L - 1, Int(yl * Double(L - 1)))
-                    wave[(L - 1 - ly) * w + x] += 1
-                    par[0][(L - 1 - r * (L - 1) / 255) * w + x] += 1
-                    par[1][(L - 1 - g * (L - 1) / 255) * w + x] += 1
-                    par[2][(L - 1 - b * (L - 1) / 255) * w + x] += 1
-                    let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V)))), vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
-                    let vi = vy * V + vx
-                    vc[vi] += 1; vr[vi] += Float(rf); vg[vi] += Float(gf); vb[vi] += Float(bf)
-                    hr[r * 128 / 256] += 1; hg[g * 128 / 256] += 1; hb[b * 128 / 256] += 1
-                    hl[min(127, Int(yl * 128.0))] += 1
+                    if needWave || needVector || needHist {
+                        let (yl, cb, cr) = ycc(rf, gf, bf)
+                        if needWave {
+                            let ly = min(L - 1, Int(yl * Double(L - 1)))
+                            wave[(L - 1 - ly) * w + x] += 1
+                        }
+                        if needVector {
+                            let vx = min(V - 1, max(0, Int((0.5 + cb) * Double(V))))
+                            let vy = min(V - 1, max(0, Int((0.5 - cr) * Double(V))))
+                            let vi = vy * V + vx
+                            vc[vi] += 1; vr[vi] += Float(rf); vg[vi] += Float(gf); vb[vi] += Float(bf)
+                        }
+                        if needHist {
+                            hr[r >> 1] += 1; hg[g >> 1] += 1; hb[b >> 1] += 1
+                            hl[min(127, Int(yl * 128.0))] += 1
+                        }
+                    }
+                    if needParade {
+                        par[0][(L - 1 - r * (L - 1) / 255) * w + x] += 1
+                        par[1][(L - 1 - g * (L - 1) / 255) * w + x] += 1
+                        par[2][(L - 1 - b * (L - 1) / 255) * w + x] += 1
+                    }
                 }
             }
         }
@@ -141,51 +166,65 @@ enum Scopes {
         let gain = Float(L) / Float(h) * 2.2
         func tone(_ n: Float, _ g: Float) -> Float { n == 0 ? 0 : min(1, 0.18 + log1p(n * g) / 3.2) }
 
-        var wpx = [UInt8](repeating: 0, count: w * L * 4)
-        for i in 0..<(w * L) {
-            let t = tone(wave[i], gain)
-            let a = UInt8(t * 255)
-            wpx[i * 4] = UInt8(t * 210); wpx[i * 4 + 1] = a; wpx[i * 4 + 2] = UInt8(t * 225); wpx[i * 4 + 3] = a
+        var wi: CGImage? = nil
+        if needWave {
+            var wpx = [UInt8](repeating: 0, count: w * L * 4)
+            for i in 0..<(w * L) {
+                let t = tone(wave[i], gain)
+                let a = UInt8(t * 255)
+                wpx[i * 4] = UInt8(t * 210); wpx[i * 4 + 1] = a; wpx[i * 4 + 2] = UInt8(t * 225); wpx[i * 4 + 3] = a
+            }
+            wi = image(wpx, w, L)
         }
 
-        let pw = w * 3
-        var ppx = [UInt8](repeating: 0, count: pw * L * 4)
-        let tints: [(Float, Float, Float)] = [(1, 0.25, 0.25), (0.3, 1, 0.35), (0.35, 0.5, 1)]
-        for ch in 0..<3 {
-            for yy in 0..<L {
-                for x in 0..<w {
-                    let t = tone(par[ch][yy * w + x], gain)
-                    guard t > 0 else { continue }
-                    let o = (yy * pw + ch * w + x) * 4, k = tints[ch]
-                    ppx[o] = UInt8(t * k.0 * 255); ppx[o + 1] = UInt8(t * k.1 * 255)
-                    ppx[o + 2] = UInt8(t * k.2 * 255); ppx[o + 3] = UInt8(t * 255)
+        var pi: CGImage? = nil
+        if needParade {
+            let pw = w * 3
+            var ppx = [UInt8](repeating: 0, count: pw * L * 4)
+            let tints: [(Float, Float, Float)] = [(1, 0.25, 0.25), (0.3, 1, 0.35), (0.35, 0.5, 1)]
+            for ch in 0..<3 {
+                for yy in 0..<L {
+                    for x in 0..<w {
+                        let t = tone(par[ch][yy * w + x], gain)
+                        guard t > 0 else { continue }
+                        let o = (yy * pw + ch * w + x) * 4, k = tints[ch]
+                        ppx[o] = UInt8(t * k.0 * 255); ppx[o + 1] = UInt8(t * k.1 * 255)
+                        ppx[o + 2] = UInt8(t * k.2 * 255); ppx[o + 3] = UInt8(t * 255)
+                    }
                 }
             }
+            pi = image(ppx, pw, L)
         }
 
-        var vpx = [UInt8](repeating: 0, count: V * V * 4)
-        let vgain = Float(V * V) / Float(w * h) * 1.5
-        for i in 0..<(V * V) where vc[i] > 0 {
-            let n = vc[i], t = tone(n, vgain)
-            // Each dot keeps the average colour of the pixels in it, saturated
-            // up a little and lifted so dark colours still read.
-            var r = vr[i] / n, g = vg[i] / n, b = vb[i] / n
-            let m = max(r, g, b, 0.001)
-            r = 0.35 + 0.65 * r / m; g = 0.35 + 0.65 * g / m; b = 0.35 + 0.65 * b / m
-            vpx[i * 4] = UInt8(min(1, r * t) * 255); vpx[i * 4 + 1] = UInt8(min(1, g * t) * 255)
-            vpx[i * 4 + 2] = UInt8(min(1, b * t) * 255); vpx[i * 4 + 3] = UInt8(t * 255)
+        var vi: CGImage? = nil
+        if needVector {
+            var vpx = [UInt8](repeating: 0, count: V * V * 4)
+            let vgain = Float(V * V) / Float(w * h) * 1.5
+            for i in 0..<(V * V) where vc[i] > 0 {
+                let n = vc[i], t = tone(n, vgain)
+                // Each dot keeps the average colour of the pixels in it, saturated
+                // up a little and lifted so dark colours still read.
+                var r = vr[i] / n, g = vg[i] / n, b = vb[i] / n
+                let m = max(r, g, b, 0.001)
+                r = 0.35 + 0.65 * r / m; g = 0.35 + 0.65 * g / m; b = 0.35 + 0.65 * b / m
+                vpx[i * 4] = UInt8(min(1, r * t) * 255); vpx[i * 4 + 1] = UInt8(min(1, g * t) * 255)
+                vpx[i * 4 + 2] = UInt8(min(1, b * t) * 255); vpx[i * 4 + 3] = UInt8(t * 255)
+            }
+            vi = image(vpx, V, V)
         }
 
-        let mx = max(1, [hr, hg, hb, hl].flatMap { $0 }.max() ?? 1)
-        let norm = { (a: [Float]) in a.map { $0 / mx } }
-        guard let wi = image(wpx, w, L), let pi = image(ppx, pw, L), let vi = image(vpx, V, V) else { return nil }
-        return ScopeImages(waveform: wi, parade: pi, vector: vi,
-                           histogram: Histogram(
-                            r: norm(hr), g: norm(hg), b: norm(hb), l: norm(hl),
-                            sdrSplit: Double(sdrBins) / Double(totalBins),
-                            peakHeadroomEV: maxLin > 1.0 ? min(6.0, log2(maxLin)) : 0,
-                            hdrPixelRatio: Double(hdrPixels) / Double(max(1, w * h))
-                           ))
+        var hist: Histogram? = nil
+        if needHist {
+            let mx = max(1, [hr, hg, hb, hl].flatMap { $0 }.max() ?? 1)
+            let norm = { (a: [Float]) in a.map { $0 / mx } }
+            hist = Histogram(
+                r: norm(hr), g: norm(hg), b: norm(hb), l: norm(hl),
+                sdrSplit: Double(sdrBins) / Double(totalBins),
+                peakHeadroomEV: maxLin > 1.0 ? min(6.0, log2(maxLin)) : 0,
+                hdrPixelRatio: Double(hdrPixels) / Double(max(1, w * h))
+            )
+        }
+        return ScopeImages(waveform: wi, parade: pi, vector: vi, histogram: hist)
     }
 
     private static func image(_ px: [UInt8], _ w: Int, _ h: Int) -> CGImage? {
@@ -292,6 +331,7 @@ struct ScopePanel: View {
         let img: ObjectIdentifier?
         let hdr: Bool
         let sdrProof: Bool
+        let kindsRaw: String
     }
 
     var kinds: [ScopeKind] { ScopeKind.allCases.filter { kindsRaw.split(separator: ",").contains(Substring($0.rawValue)) } }
@@ -315,10 +355,12 @@ struct ScopePanel: View {
             Resizer(axis: .vertical, value: $size, range: 120...520, reset: 200).offset(y: 5)
         }
         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
-        .task(id: ScopeKey(img: item.preview.map(ObjectIdentifier.init), hdr: isHDR, sdrProof: model.sdrProof)) {
+        .task(id: ScopeKey(img: item.preview.map(ObjectIdentifier.init), hdr: isHDR, sdrProof: model.sdrProof, kindsRaw: kindsRaw)) {
             guard let cg = item.preview else { return }
+            let activeKinds = Set(kinds)
+            guard !activeKinds.isEmpty else { data = nil; return }
             let hdr = isHDR
-            let r = await Task.detached(priority: .userInitiated) { Scopes.compute(cg, hdr: hdr) }.value
+            let r = await Task.detached(priority: .userInitiated) { Scopes.compute(cg, hdr: hdr, kinds: activeKinds) }.value
             if !Task.isCancelled { data = r }
         }
     }
@@ -359,29 +401,29 @@ struct ScopePanel: View {
             switch k {
             case .waveform:
                 LevelGrid(hdr: isHDR, headroomEV: item.params.hdrHeadroom, sdrProof: model.sdrProof)
-                if let d = data { trace(d.waveform) }
+                if let w = data?.waveform { trace(w) }
             case .parade:
                 LevelGrid(columns: 3, hdr: isHDR, headroomEV: item.params.hdrHeadroom, sdrProof: model.sdrProof)
-                if let d = data { trace(d.parade) }
+                if let p = data?.parade { trace(p) }
             case .vectorscope:
                 VectorGraticule(skin: skin)
-                if let d = data {
-                    trace(d.vector).clipShape(Circle().inset(by: 2))
+                if let v = data?.vector {
+                    trace(v).clipShape(Circle().inset(by: 2))
                 }
             case .histogram:
-                if let d = data {
+                if let hist = data?.histogram {
                     GeometryReader { geo in
                         ZStack(alignment: .topTrailing) {
-                            if d.histogram.sdrSplit < 0.999 {
-                                let sx = geo.size.width * d.histogram.sdrSplit
+                            if hist.sdrSplit < 0.999 {
+                                let sx = geo.size.width * hist.sdrSplit
                                 Rectangle()
                                     .fill(.cyan.opacity(0.08))
                                     .frame(width: max(0, geo.size.width - sx))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             }
-                            HistogramView(histogram: d.histogram, channel: .rgb)
-                            if d.histogram.sdrSplit < 0.999 {
-                                let sx = geo.size.width * d.histogram.sdrSplit
+                            HistogramView(histogram: hist, channel: .rgb)
+                            if hist.sdrSplit < 0.999 {
+                                let sx = geo.size.width * hist.sdrSplit
                                 Path { p in
                                     p.move(to: CGPoint(x: sx, y: 0))
                                     p.addLine(to: CGPoint(x: sx, y: geo.size.height))

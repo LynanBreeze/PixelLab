@@ -20,6 +20,20 @@ enum HDRPipeline {
     static let device: MTLDevice? = MTLCreateSystemDefaultDevice()
     static let workingSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
 
+    /// Shared non-caching Metal `CIContext` for auxiliary SDR tone-mapping, thumbnail downscaling,
+    /// and smart mask evaluation, avoiding duplicate Metal command queues and intermediate pools.
+    static let sharedNonCachingContext: CIContext = {
+        let opts: [CIContextOption: Any] = [
+            .workingColorSpace: workingSpace,
+            .workingFormat: CIFormat.RGBAh,
+            .cacheIntermediates: false,
+        ]
+        if let dev = device {
+            return CIContext(mtlDevice: dev, options: opts)
+        }
+        return CIContext(options: opts)
+    }()
+
     /// Applies HDR-safe tone, saturation/vibrance, extrapolated curves/levels,
     /// selective colour, and highlight headroom shoulder roll-off in one GPU pass.
     /// When `expandHDR` is true (standard camera RAW in HDR mode), a dedicated `HDRExpandKernel`

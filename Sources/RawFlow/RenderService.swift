@@ -180,9 +180,10 @@ final class RenderService {
     }
 
     private func load(_ item: ImageItem) async {
-        guard let d = await Renderer.shared.defaults(for: item.url) else { return }
-        item.lensProfileName = await Renderer.shared.lensProfileName(for: item.url)
-        item.supportsAIDenoise = await Renderer.shared.supportsAIDenoise(for: item.url)
+        guard let meta = await Renderer.shared.prepareMetadata(for: item.url) else { return }
+        let d = meta.defaults
+        item.lensProfileName = meta.lensProfileName
+        item.supportsAIDenoise = meta.supportsAIDenoise
         let url = item.url
         let saved = await Task.detached(priority: .userInitiated) { SettingsStore.read(url, base: d) }.value
         item.defaults = d
@@ -249,10 +250,113 @@ final class RenderService {
         item.renderStage = nil
     }
 
+    private final class WeakImageItem {
+        weak var item: ImageItem?
+        let id: UUID
+        init(_ item: ImageItem) { self.item = item; self.id = item.id }
+    }
+
+    /// Currently selected photo IDs (kept protected from LRU preview eviction).
+    var activeSelectionIDs: Set<UUID> = []
+    private var previewLRU: [WeakImageItem] = []
+    private let maxCachedPreviews = 8
+
+    private func touchPreviewCache(_ item: ImageItem) {
+        previewLRU.removeAll { $0.item == nil || $0.id == item.id }
+        previewLRU.append(WeakImageItem(item))
+        evictOldPreviewsIfNeeded()
+    }
+
+    private func evictOldPreviewsIfNeeded() {
+        guard previewLRU.count > maxCachedPreviews else { return }
+        var idx = 0
+        while previewLRU.count > maxCachedPreviews && idx < previewLRU.count {
+            let entry = previewLRU[idx]
+            guard let candidate = entry.item else {
+                previewLRU.remove(at: idx)
+                continue
+            }
+            let protected = activeSelectionIDs.contains(candidate.id)
+                || inFlight.contains(candidate.id)
+                || pending.contains(candidate.id)
+                || fullResOwner?.id == candidate.id
+            if protected {
+                idx += 1
+                continue
+            }
+            previewLRU.remove(at: idx)
+            hdrRefineTasks[candidate.id]?.cancel()
+            hdrRefineTasks[candidate.id] = nil
+            candidate.preview = nil
+            candidate.before = nil
+            candidate.fullResPreview = nil
+            candidate.fullResBefore = nil
+            candidate.sdrFallback = []
+            fullResSignatures[candidate.id] = nil
+            if case .ready = candidate.state { candidate.state = .idle }
+        }
+    }
+
+    private var previewThumbTasks: [UUID: Task<Void, Never>] = [:]
+    private var hdrRefineTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// Downscales the rendered preview to a 400px library thumbnail off the main thread
+    /// after interactive edits settle, avoiding per-frame main-thread CGContext/CIContext work.
+    private func schedulePreviewThumbnail(_ item: ImageItem, image: CGImage, params: Params, debounceMs: Int) {
+        let id = item.id
+        let url = item.url
+        let hasPendingSettings = SettingsStore.hasPending(item)
+        let wrapped = Rendered(image: image)
+        previewThumbTasks[id]?.cancel()
+        previewThumbTasks[id] = Task(priority: .utility) {
+            if debounceMs > 0 {
+                try? await Task.sleep(for: .milliseconds(debounceMs))
+                if Task.isCancelled { return }
+            }
+            let result = await Task.detached(priority: .utility) { () -> (Rendered, String)? in
+                guard let thumb = Renderer.downscale(wrapped.image, maxEdge: 400) else { return nil }
+                let tag = hasPendingSettings
+                    ? SettingsStore.settingsTag(for: params)
+                    : SettingsStore.settingsTag(for: url)
+                return (Rendered(image: thumb), tag)
+            }.value
+            guard !Task.isCancelled, let (thumb, tag) = result else { return }
+            setThumbnail(item, thumb.image)
+            ThumbnailStore.scheduleWrite(photoURL: url, image: thumb.image, tag: tag)
+        }
+    }
+
+    /// Refines an interactive single-pass HDR preview to the exact ISO Gain Map reconstruction
+    /// once slider dragging settles.
+    private func scheduleHDRRefine(_ item: ImageItem, expectedSig: RenderSignature) {
+        let id = item.id
+        hdrRefineTasks[id]?.cancel()
+        hdrRefineTasks[id] = Task {
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, !inFlight.contains(id), !pending.contains(id),
+                  signature(for: item) == expectedSig else { return }
+            if let r = await Renderer.shared.preview(
+                url: item.url, params: expectedSig.params, skip: expectedSig.skip,
+                sdrProof: expectedSig.sdrProof, gainMapMask: expectedSig.showGainMapMask,
+                visualizeSpots: expectedSig.visualizeSpots, maskOverlayID: expectedSig.maskOverlayID,
+                interactiveHDR: false
+            ), !Task.isCancelled, signature(for: item) == expectedSig {
+                item.preview = r.image
+                item.previewSkip = expectedSig.skip
+                item.histogram = r.histogram
+                if expectedSig.skip.isEmpty && !expectedSig.sdrProof && !expectedSig.showGainMapMask
+                    && !expectedSig.visualizeSpots && expectedSig.maskOverlayID == nil {
+                    schedulePreviewThumbnail(item, image: r.image, params: expectedSig.params, debounceMs: 0)
+                }
+            }
+        }
+    }
+
     func render(_ items: [ImageItem]) { items.forEach(request) }
 
     func request(_ item: ImageItem) {
         let id = item.id
+        hdrRefineTasks[id]?.cancel()
         if inFlight.contains(id) { pending.insert(id); return }
         inFlight.insert(id)
         if item.preview == nil { item.state = .rendering(0.3) }
@@ -261,6 +365,8 @@ final class RenderService {
             await ensureDefaults(item)
             if item.preview == nil { item.state = .rendering(0.6) }
             var ok = true
+            var lastThumbCandidate: (image: CGImage, params: Params)?
+            var needsHDRRefineSig: RenderSignature?
             repeat {
                 pending.remove(id)
                 let sig = signature(for: item)
@@ -272,25 +378,33 @@ final class RenderService {
                 let onStage: @Sendable (String) -> Void = { stage in
                     Task { @MainActor in self.updateStage(item, token: token, stage) }
                 }
-                if let r = await Renderer.shared.preview(url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof, gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots, maskOverlayID: sig.maskOverlayID, onStage: onStage) {
+                let useFastHDR = item.preview != nil && sig.params.hdr && !sig.sdrProof
+                    && !sig.showGainMapMask && sig.params.gainMap.isIdentity
+                if let r = await Renderer.shared.preview(
+                    url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof,
+                    gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots,
+                    maskOverlayID: sig.maskOverlayID, interactiveHDR: useFastHDR, onStage: onStage
+                ) {
                     item.preview = r.image
                     item.previewSkip = sig.skip
                     item.histogram = r.histogram
-                    if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil,
-                       let t = Renderer.downscale(r.image, maxEdge: 400) {
-                        setThumbnail(item, t)
-                        let tag = SettingsStore.hasPending(item)
-                            ? SettingsStore.settingsTag(for: sig.params)
-                            : SettingsStore.settingsTag(for: item.url)
-                        ThumbnailStore.scheduleWrite(photoURL: item.url, image: t, tag: tag)
+                    needsHDRRefineSig = useFastHDR ? sig : nil
+                    if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil {
+                        lastThumbCandidate = (r.image, sig.params)
+                    } else {
+                        lastThumbCandidate = nil
                     }
                 } else {
                     ok = false
                 }
             } while pending.contains(id)
             item.state = ok ? .ready : .failed(L("无法解码"))
+            if ok { touchPreviewCache(item) }
             endStage(item, token: token)
             openLaunchGate()
+            if ok, let cand = lastThumbCandidate {
+                schedulePreviewThumbnail(item, image: cand.image, params: cand.params, debounceMs: 250)
+            }
             if ok, NSApp?.isActive == false { prepareInactiveSDR([item]) }
             // The unedited "before" image is only needed for compare, so it follows the preview.
             if ok, item.before == nil, let d = item.defaults {
@@ -298,6 +412,9 @@ final class RenderService {
             }
             inFlight.remove(id)
             if pending.contains(id) { request(item); return }
+            if ok, let refineSig = needsHDRRefineSig {
+                scheduleHDRRefine(item, expectedSig: refineSig)
+            }
             if isZoomed, fullResOwner?.id == id { scheduleFullRes(item, debounceMs: 250) }
             scheduleTemplates(item)
         }
@@ -332,9 +449,21 @@ final class RenderService {
             if templateParams[item.id] == params, !item.templates.isEmpty { return }
             let token = item.renderStage == nil ? beginStage(item, L("渲染调色模板…")) : nil
             defer { if let token { endStage(item, token: token) } }
-            let t = await Renderer.shared.templates(url: item.url, params: params)
+            let url = item.url
+            let sony = item.isSonyRAW
+            let lookIDs = Look.menu.filter { sony || !$0.id.hasPrefix("sony_") }.map(\.id)
+            var rendered: [String: CGImage] = [:]
+            for lookID in lookIDs {
+                guard !Task.isCancelled, templatesEnabled else { return }
+                if let r = await Renderer.shared.template(url: url, params: params, lookID: lookID) {
+                    guard !Task.isCancelled, templatesEnabled else { return }
+                    rendered[lookID] = r.image
+                    item.templates[lookID] = r.image
+                }
+                await Task.yield()
+            }
             guard !Task.isCancelled, templatesEnabled else { return }
-            item.templates = t.images
+            item.templates = rendered
             templateParams[item.id] = params
         }
     }

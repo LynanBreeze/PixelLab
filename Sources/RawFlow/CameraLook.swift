@@ -418,6 +418,11 @@ final class CameraLookMatcher: @unchecked Sendable {
     static func hasEmbeddedPreview(_ url: URL) -> Bool {
         guard AppModel.isRAW(url),
               let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+        return hasEmbeddedPreview(source: src, url: url)
+    }
+
+    static func hasEmbeddedPreview(source src: CGImageSource, url: URL) -> Bool {
+        guard AppModel.isRAW(url) else { return false }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
             kCGImageSourceCreateThumbnailWithTransform: true,

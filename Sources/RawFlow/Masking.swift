@@ -190,18 +190,37 @@ private final class SmartMaskCache: @unchecked Sendable {
 
 // MARK: - Mask Pipeline
 
-enum MaskPipeline {
-    private static let evalCtx: CIContext = {
-        let opts: [CIContextOption: Any] = [
-            .workingColorSpace: HDRPipeline.workingSpace,
-            .workingFormat: CIFormat.RGBAh,
-            .cacheIntermediates: false,
-        ]
-        if let dev = HDRPipeline.device {
-            return CIContext(mtlDevice: dev, options: opts)
+private final class RadialDabCache: @unchecked Sendable {
+    struct Key: Hashable {
+        let size: Int
+        let featherStep: Int
+        let flowStep: Int
+        let erase: Bool
+    }
+    static let shared = RadialDabCache()
+    private let lock = NSLock()
+    private var cache: [Key: CGImage] = [:]
+    private var order: [Key] = []
+    private let maxEntries = 64
+
+    func get(_ key: Key) -> CGImage? {
+        lock.lock(); defer { lock.unlock() }
+        return cache[key]
+    }
+
+    func set(_ key: Key, image: CGImage) {
+        lock.lock(); defer { lock.unlock() }
+        cache[key] = image
+        order.removeAll { $0 == key }
+        order.append(key)
+        if order.count > maxEntries {
+            cache.removeValue(forKey: order.removeFirst())
         }
-        return CIContext(options: opts)
-    }()
+    }
+}
+
+enum MaskPipeline {
+    private static var evalCtx: CIContext { HDRPipeline.sharedNonCachingContext }
 
     /// Applies all enabled masks sequentially in HDR linear Display P3.
     /// When `overlayMaskID` is non-nil (interactive editing preview only), composites a
@@ -355,6 +374,13 @@ enum MaskPipeline {
 
     private static func makeRadialDab(size: Int, feather: CGFloat, flow: CGFloat, erase: Bool) -> CGImage? {
         let s = max(8, size)
+        let key = RadialDabCache.Key(
+            size: s,
+            featherStep: Int((feather * 100).rounded()),
+            flowStep: Int((flow * 100).rounded()),
+            erase: erase
+        )
+        if let cached = RadialDabCache.shared.get(key) { return cached }
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil, width: s, height: s, bitsPerComponent: 8, bytesPerRow: s * 4,
@@ -376,7 +402,9 @@ enum MaskPipeline {
                 options: []
             )
         }
-        return ctx.makeImage()
+        guard let img = ctx.makeImage() else { return nil }
+        RadialDabCache.shared.set(key, image: img)
+        return img
     }
 
     private static func rasterizeBrushMask(_ strokes: [MaskStroke], extent: CGRect) -> CIImage? {

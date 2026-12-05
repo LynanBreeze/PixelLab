@@ -22,6 +22,7 @@ struct LensCorrectionParams: Equatable, Sendable {
 private struct LensfunCamera {
     let maker: String
     let model: String
+    let normalizedModel: String
     let cropFactor: Double
 }
 
@@ -47,6 +48,7 @@ private struct LensfunLens {
     let maker: String
     let model: String
     let normalizedModel: String
+    let tokens: Set<String>
     let cropFactor: Double
     var distortions: [LensfunDistortion] = []
     var tcas: [LensfunTCA] = []
@@ -122,12 +124,19 @@ private final class LensfunXMLParser: NSObject, XMLParserDelegate {
         case "model": curModel = trimmed
         case "cropfactor": curCrop = Double(trimmed) ?? 1.0
         case "camera" where scope == .camera:
-            if !curModel.isEmpty { cameras.append(.init(maker: curMaker, model: curModel, cropFactor: curCrop)) }
+            if !curModel.isEmpty {
+                cameras.append(.init(
+                    maker: curMaker, model: curModel,
+                    normalizedModel: LensfunDB.normalize(curModel), cropFactor: curCrop
+                ))
+            }
             scope = .none
         case "lens" where scope == .lens:
             if !curModel.isEmpty {
+                let norm = LensfunDB.normalize(curModel)
                 lenses.append(.init(
-                    maker: curMaker, model: curModel, normalizedModel: LensfunDB.normalize(curModel), cropFactor: curCrop,
+                    maker: curMaker, model: curModel, normalizedModel: norm,
+                    tokens: Set(norm.split(separator: " ").map(String.init)), cropFactor: curCrop,
                     distortions: curDist.sorted { $0.focal < $1.focal },
                     tcas: curTCA.sorted { $0.focal < $1.focal },
                     vignettings: curVig.sorted { ($0.focal, $0.aperture) < ($1.focal, $1.aperture) }
@@ -145,7 +154,9 @@ final class LensfunDB: @unchecked Sendable {
     private let lock = NSLock()
     private var loaded = false
     private var cameras: [LensfunCamera] = []
+    private var cameraCropByNorm: [String: Double] = [:]
     private var lenses: [LensfunLens] = []
+    private var lensByNorm: [String: LensfunLens] = [:]
     private var urlCache: [URL: LensCorrectionParams?] = [:]
 
     static func normalize(_ s: String) -> String {
@@ -186,8 +197,18 @@ final class LensfunDB: @unchecked Sendable {
                 allLenses.append(contentsOf: delegate.lenses)
             }
         }
+        var camMap: [String: Double] = Dictionary(minimumCapacity: allCams.count)
+        for cam in allCams where !cam.normalizedModel.isEmpty {
+            if camMap[cam.normalizedModel] == nil { camMap[cam.normalizedModel] = cam.cropFactor }
+        }
+        var lensMap: [String: LensfunLens] = Dictionary(minimumCapacity: allLenses.count)
+        for lens in allLenses where !lens.normalizedModel.isEmpty {
+            if lensMap[lens.normalizedModel] == nil { lensMap[lens.normalizedModel] = lens }
+        }
         cameras = allCams
+        cameraCropByNorm = camMap
         lenses = allLenses
+        lensByNorm = lensMap
     }
 
     func match(url: URL) -> LensCorrectionParams? {
@@ -224,30 +245,51 @@ final class LensfunDB: @unchecked Sendable {
         lock.lock()
         ensureLoaded()
         let cams = cameras
+        let camMap = cameraCropByNorm
         let allLenses = lenses
+        let lensMap = lensByNorm
         lock.unlock()
 
         let normLens = Self.normalize(lensModel)
         guard !normLens.isEmpty else { return nil }
         let normCam = Self.normalize(cameraModel)
-        let camCrop = cams.first {
-            let m = Self.normalize($0.model)
-            return !normCam.isEmpty && (m == normCam || normCam.contains(m) || m.contains(normCam))
-        }?.cropFactor ?? 1.0
+        let camCrop: Double
+        if normCam.isEmpty {
+            camCrop = 1.0
+        } else if let exact = camMap[normCam] {
+            camCrop = exact
+        } else {
+            camCrop = cams.first {
+                let m = $0.normalizedModel
+                return !m.isEmpty && (normCam.contains(m) || m.contains(normCam))
+            }?.cropFactor ?? 1.0
+        }
 
-        let lensTokens = Set(normLens.split(separator: " ").map(String.init))
-        let matched = allLenses.first { $0.normalizedModel == normLens }
-            ?? allLenses.max { a, b in
-                let ta = Set(a.normalizedModel.split(separator: " ").map(String.init))
-                let tb = Set(b.normalizedModel.split(separator: " ").map(String.init))
-                let sa = ta.intersection(lensTokens).count * 10 - abs(ta.count - lensTokens.count)
-                let sb = tb.intersection(lensTokens).count * 10 - abs(tb.count - lensTokens.count)
-                return sa < sb
-            }.flatMap { best in
-                let tb = Set(best.normalizedModel.split(separator: " ").map(String.init))
-                let overlap = tb.intersection(lensTokens).count
-                return overlap >= max(2, min(tb.count, lensTokens.count) - 1) ? best : nil
+        let matched: LensfunLens?
+        if let exact = lensMap[normLens] {
+            matched = exact
+        } else {
+            let lensTokens = Set(normLens.split(separator: " ").map(String.init))
+            var bestLens: LensfunLens?
+            var bestScore = Int.min
+            var bestOverlap = 0
+            for candidate in allLenses {
+                var overlap = 0
+                for tok in lensTokens where candidate.tokens.contains(tok) { overlap += 1 }
+                guard overlap > 0 else { continue }
+                let score = overlap * 10 - abs(candidate.tokens.count - lensTokens.count)
+                if score > bestScore {
+                    bestScore = score
+                    bestLens = candidate
+                    bestOverlap = overlap
+                }
             }
+            if let best = bestLens, bestOverlap >= max(2, min(best.tokens.count, lensTokens.count) - 1) {
+                matched = best
+            } else {
+                matched = nil
+            }
+        }
         guard let lens = matched else { return nil }
         return buildParams(lens: lens, cameraCrop: camCrop, focal: focalLength, aperture: aperture)
     }
