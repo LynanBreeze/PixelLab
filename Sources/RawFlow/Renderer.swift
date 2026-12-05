@@ -288,11 +288,14 @@ actor Renderer {
 
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
-                 maskOverlayID: UUID? = nil, fullRes: Bool = false) -> Rendered? {
+                 maskOverlayID: UUID? = nil, fullRes: Bool = false,
+                 onStage: (@Sendable (String) -> Void)? = nil) -> Rendered? {
+        onStage?(fullRes ? L("解码全分辨率图像…") : (AppModel.isRAW(url) ? L("解码 RAW 图像…") : L("解码图像…")))
         guard let f = fullRes ? fullResSource(url) : previewSource(url) else { return nil }
         let maskKey = maskCacheKey(url: url, params: params)
         let overlayMask = maskOverlayID.flatMap { id in params.masks.first { $0.id == id } }
         if visualizeSpots {
+            onStage?(L("生成显尘视图…"))
             var vizParams = params
             vizParams.hdr = false
             guard let img = build(f, vizParams, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
@@ -303,6 +306,7 @@ actor Renderer {
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
         }
         if params.hdr && sdrProof && !gainMapMask {
+            onStage?(L("渲染 SDR 兼容预览…"))
             var sdrParams = params
             sdrParams.hdr = false
             guard let sdrImg = build(f, sdrParams, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
@@ -313,9 +317,11 @@ actor Renderer {
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
+        onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
         guard let img = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
         let gmScale = params.gainMap.scale.scale
         if params.hdr && gainMapMask {
+            onStage?(L("计算 Gain Map 视图…"))
             let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
             if f.usesAppleISOGainMapPipeline,
                let p3 = CGColorSpace(name: CGColorSpace.displayP3),
@@ -349,9 +355,11 @@ actor Renderer {
         if params.hdr && !sdrProof {
             var finalImg = img
             if f.usesAppleISOGainMapPipeline {
+                onStage?(L("生成 HDR Gain Map…"))
                 let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
                    let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale) {
+                    onStage?(L("合成 HDR Gain Map…"))
                     if let appleGM = Self.extractISOGainMap(
                         from: gmData,
                         primaryWidth: Int(img.extent.width.rounded()),
@@ -378,17 +386,20 @@ actor Renderer {
                                                         headroomEV: params.hdrHeadroom, showMask: false)
                 }
             } else if !params.gainMap.isIdentity || params.gainMap.scale != .half {
+                onStage?(L("合成 HDR Gain Map…"))
                 let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
                                                     headroomEV: params.hdrHeadroom, showMask: false,
                                                     forceReconstruct: true)
             }
+            onStage?(L("渲染 HDR 预览…"))
             if let ov = overlayMask { finalImg = MaskPipeline.applyOverlay(finalImg, mask: ov, cacheKeyPrefix: maskKey) }
             guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
                                              colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
+        onStage?(L("色调映射并渲染预览…"))
         var output = HDRPipeline.toneMapToSDR(img, ctx: ctx)
         if let ov = overlayMask { output = MaskPipeline.applyOverlay(output, mask: ov, cacheKeyPrefix: maskKey) }
         guard let cg = ctx.createCGImage(output, from: output.extent, format: .RGBA8,
@@ -1255,20 +1266,41 @@ actor Renderer {
         let src: DecodeSource
         if AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) {
             let long = max(f.nativeSize.width, f.nativeSize.height, 1)
-            f.scaleFactor = Float(min(1, 600 / long))
+            f.scaleFactor = Float(min(1, 400 / long))
+            f.isDraftModeEnabled = true
             src = .raw(f, nil)
-        } else if let r = decodeRaster(url, maxLongEdge: 600) {
+        } else if let r = decodeRaster(url, maxLongEdge: 400) {
             src = .raster(r)
         } else {
             return nil
         }
         var thumbParams = params
         thumbParams.hdr = false
-        guard let img = build(src, thumbParams) else { return nil }
-        let k = min(1, 400 / max(img.extent.width, img.extent.height, 1))
-        let small = HDRPipeline.toneMapToSDR(img.transformed(by: CGAffineTransform(scaleX: k, y: k)), ctx: ctx)
-        return ctx.createCGImage(small, from: small.extent.integral, format: .RGBA8,
+        guard let img = build(src, thumbParams, url: url) else { return nil }
+        let e = img.extent
+        let k = min(1, 400 / max(e.width, e.height, 1))
+        let w = max(1, Int((e.width * k).rounded())), h = max(1, Int((e.height * k).rounded()))
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let scaled = img
+            .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: k, y: k))
+            .cropped(to: rect)
+        let small = HDRPipeline.toneMapToSDR(scaled, ctx: ctx).cropped(to: rect)
+        return ctx.createCGImage(small, from: rect, format: .RGBA8,
                                  colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
+    }
+
+    /// Tone-maps any HDR, wide-bit-depth, or extended-range image to 8-bit Display P3 SDR.
+    static func ensureSDR(_ cg: CGImage) -> CGImage {
+        let isExtended = cg.bitsPerComponent > 8
+            || (cg.colorSpace.map { CGColorSpaceUsesExtendedRange($0) || $0.isHDR() } ?? false)
+            || cg.contentHeadroom > 1.01
+        guard isExtended else { return cg }
+        let ci = CIImage(cgImage: cg)
+        let mapped = HDRPipeline.toneMapToSDR(ci, ctx: sdrDownscaleCtx)
+        return sdrDownscaleCtx.createCGImage(mapped, from: mapped.extent.integral, format: .RGBA8,
+                                             colorSpace: CGColorSpace(name: CGColorSpace.displayP3)) ?? cg
     }
 
     static func downscale(_ cg: CGImage, maxEdge: Int) -> CGImage? {
@@ -1277,9 +1309,15 @@ actor Renderer {
             || cg.contentHeadroom > 1.01
         if isExtended {
             let k = min(1, CGFloat(maxEdge) / CGFloat(max(cg.width, cg.height, 1)))
-            let ci = CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: k, y: k))
-            let mapped = HDRPipeline.toneMapToSDR(ci, ctx: sdrDownscaleCtx)
-            return sdrDownscaleCtx.createCGImage(mapped, from: mapped.extent.integral, format: .RGBA8,
+            let w = max(1, Int((CGFloat(cg.width) * k).rounded()))
+            let h = max(1, Int((CGFloat(cg.height) * k).rounded()))
+            let rect = CGRect(x: 0, y: 0, width: w, height: h)
+            let ci = CIImage(cgImage: cg)
+                .clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: k, y: k))
+                .cropped(to: rect)
+            let mapped = HDRPipeline.toneMapToSDR(ci, ctx: sdrDownscaleCtx).cropped(to: rect)
+            return sdrDownscaleCtx.createCGImage(mapped, from: rect, format: .RGBA8,
                                                  colorSpace: CGColorSpace(name: CGColorSpace.displayP3))
         }
         let k = min(1, Double(maxEdge) / Double(max(cg.width, cg.height)))
@@ -1301,7 +1339,19 @@ actor Renderer {
             kCGImageSourceThumbnailMaxPixelSize: maxEdge,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        return Rendered(image: cg)
+        return Rendered(image: ensureSDR(cg))
+    }
+
+    /// Parallel ImageIO thumbnail decoded directly from a non-RAW raster file with EXIF orientation applied.
+    static func rasterThumbnail(_ url: URL, maxEdge: Int) -> Rendered? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return Rendered(image: ensureSDR(cg))
     }
 
     /// Actor-serialized fallback when a file lacks an embedded JPEG thumbnail, avoiding concurrent RawCamera calls.
@@ -1313,7 +1363,7 @@ actor Renderer {
             kCGImageSourceThumbnailMaxPixelSize: maxEdge,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        return Rendered(image: cg)
+        return Rendered(image: Self.ensureSDR(cg))
     }
 
     // MARK: processing graph

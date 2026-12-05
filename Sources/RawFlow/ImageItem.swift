@@ -198,6 +198,8 @@ final class ImageItem: Identifiable {
     var fullResPreview: CGImage?
     var fullResBefore: CGImage?
     var fullResLoading = false
+    /// Human-readable current processing step shown in the viewer bottom bar (nil when idle).
+    var renderStage: String? = nil
     /// SDR stand-ins for HDR preview images, shown while the app is in the background
     /// (macOS withdraws EDR headroom from inactive apps and its fallback washes colors out).
     var sdrFallback: [(source: CGImage, sdr: CGImage)] = []

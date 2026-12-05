@@ -28,24 +28,42 @@ struct TemplateStrip: View {
         let shown: TemplateCategory = cameraAvailable ? category : .custom
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(L("调色模板")).font(.headline)
-                Spacer(minLength: 4)
-                if cameraAvailable {
-                    Picker("", selection: $category) {
-                        ForEach(TemplateCategory.allCases) { c in
-                            Text(c.label).tag(c)
-                        }
+                Button {
+                    withAnimation(.smooth(duration: 0.25)) {
+                        model.templatesExpanded.toggle()
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 112)
-                } else {
-                    Text(TemplateCategory.custom.label)
-                        .font(.callout).foregroundStyle(.secondary)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(model.templatesExpanded ? 90 : 0))
+                        Text(L("调色模板")).font(.headline)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(model.templatesExpanded ? L("收起调色模板") : L("展开调色模板"))
+                Spacer(minLength: 4)
+                if model.templatesExpanded {
+                    if cameraAvailable {
+                        Picker("", selection: $category) {
+                            ForEach(TemplateCategory.allCases) { c in
+                                Text(c.label).tag(c)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 112)
+                    } else {
+                        Text(TemplateCategory.custom.label)
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
             }
 
-            if shown == .camera {
+            if model.templatesExpanded {
+                if shown == .camera {
                 if let item, item.info?.hasEmbeddedPreview == true || !(item.info?.creativeLook.isEmpty ?? true) {
                     CameraLookRow(item: item)
                 }
@@ -87,11 +105,12 @@ struct TemplateStrip: View {
                         }
                     }
                 }
-                .scrollIndicators(.automatic)
+                    .scrollIndicators(.automatic)
+                }
             }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
-        .disabled(item == nil)
+        .disabled(model.templatesExpanded && item == nil)
         .onAppear { customLUTs = CustomLUTStore.shared.list() }
     }
 

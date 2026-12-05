@@ -81,12 +81,26 @@ struct ContentView: View {
                         }
                     }
                     .padding(.top, avoidScopes ? max(36, overlayHeight + 32) : 36).padding(.horizontal, 16)
-                    .padding(.bottom, model.agentOpen ? 96 : 16)
+                    .padding(.bottom, model.agentOpen ? 96 : 36)
+                if let stage = model.primarySelection?.renderStage {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(stage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(height: 36)
+                    .padding(.bottom, model.agentOpen ? 68 : 0)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
                 if model.agentOpen {
                     ChatBar().padding(.horizontal, 24).padding(.bottom, 16)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.easeInOut(duration: 0.15), value: model.primarySelection?.renderStage)
             .animation(.smooth(duration: 0.3), value: avoidScopes)
             .overlay(alignment: .top) { DropperBar().padding(.top, 14) }
             .animation(.smooth(duration: 0.3), value: model.dropperGroup)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 import SwiftUI
@@ -151,7 +152,30 @@ struct PhotoInfo: Sendable {
 @MainActor
 enum SettingsStore {
     static let version = 1
+    nonisolated static let origTag = "orig"
     private static var pending: [UUID: Task<Void, Never>] = [:]
+
+    static func hasPending(_ item: ImageItem) -> Bool { pending[item.id] != nil }
+
+    nonisolated static func settingsTag(for raw: URL) -> String {
+        guard let d = try? Data(contentsOf: RatingStore.sidecar(raw)),
+              let m = CGImageMetadataCreateFromXMPData(d as CFData),
+              let json = CGImageMetadataCopyStringValueWithPath(m, nil, "pixellab:Settings" as CFString) as String?
+        else { return origTag }
+        return hashString(json)
+    }
+
+    nonisolated static func settingsTag(for params: Params) -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = .sortedKeys
+        guard let data = try? enc.encode(params),
+              let json = String(data: data, encoding: .utf8) else { return origTag }
+        return hashString(json)
+    }
+
+    private nonisolated static func hashString(_ s: String) -> String {
+        SHA256.hash(data: Data(s.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// Saved params merged over `base`, so fields added in later versions
     /// fall back to the as-shot values.
@@ -194,7 +218,9 @@ enum SettingsStore {
     }
 
     private static func write(_ item: ImageItem) {
-        guard let data = try? JSONEncoder().encode(item.params),
+        let enc = JSONEncoder()
+        enc.outputFormatting = .sortedKeys
+        guard let data = try? enc.encode(item.params),
               let json = String(data: data, encoding: .utf8) else { return }
         RatingStore.update(item.url) { m in
             CGImageMetadataSetValueWithPath(m, nil, "pixellab:Settings" as CFString, json as CFString)

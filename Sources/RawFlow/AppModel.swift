@@ -32,6 +32,9 @@ final class AppModel {
             if tab == .heal {
                 switchTab(.exposure)
             }
+            if templatesExpanded && !libraryCollapsed, let item = primarySelection {
+                RenderService.shared.scheduleTemplates(item)
+            }
         }
     }
     var libraryView: LibraryView = .grid
@@ -40,7 +43,22 @@ final class AppModel {
     var tabForward = true
     var panelCollapsed = false
     var libraryCollapsed = UserDefaults.standard.bool(forKey: "libraryCollapsed") {
-        didSet { UserDefaults.standard.set(libraryCollapsed, forKey: "libraryCollapsed") }
+        didSet {
+            UserDefaults.standard.set(libraryCollapsed, forKey: "libraryCollapsed")
+            syncTemplatesEnabled()
+        }
+    }
+    /// Looks / template strip under the library; collapsed by default so look previews don't render until opened.
+    var templatesExpanded = false {
+        didSet { syncTemplatesEnabled() }
+    }
+
+    private func syncTemplatesEnabled() {
+        let on = templatesExpanded && !libraryCollapsed
+        RenderService.shared.templatesEnabled = on
+        if on, let item = primarySelection {
+            RenderService.shared.scheduleTemplates(item)
+        }
     }
 
     enum TransformTool { case crop, perspective, straightenLine }
@@ -271,7 +289,10 @@ final class AppModel {
         if selection.isEmpty { RenderService.shared.openLaunchGate() }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self { SettingsStore.flush(self.images) } }
+            MainActor.assumeIsolated {
+                if let self { SettingsStore.flush(self.images) }
+                ThumbnailStore.flush()
+            }
         }
     }
 
@@ -321,7 +342,9 @@ final class AppModel {
 
     func importFolder(_ folder: URL, remember: Bool = true) {
         if remember { rememberFolder(folder) }
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ))?
             .filter { Self.supportedExtensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
         addImageFiles(files)

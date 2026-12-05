@@ -84,14 +84,20 @@ struct LibraryPanel: View {
                 .padding(.horizontal, 12).padding(.vertical, 4)
             }
             if !model.images.isEmpty {
-                // Drag to change how much room the templates get.
-                ZStack {
+                if model.templatesExpanded {
+                    // Drag to change how much room the templates get.
+                    ZStack {
+                        Divider()
+                        Resizer(axis: .vertical, value: $templatesHeight, range: 90...620, sign: -1, reset: 230)
+                    }
+                    .frame(height: 10)
+                    TemplateStrip()
+                        .frame(height: templatesHeight)
+                } else {
                     Divider()
-                    Resizer(axis: .vertical, value: $templatesHeight, range: 90...620, sign: -1, reset: 230)
+                    TemplateStrip()
+                        .padding(.top, 6)
                 }
-                .frame(height: 10)
-                TemplateStrip()
-                    .frame(height: templatesHeight)
                 Text(libraryHint)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -126,8 +132,11 @@ private struct GridCell: View {
             .overlay {
                 if let t = item.thumbnail {
                     Image(nsImage: t).resizable().scaledToFit()
+                        .allowedDynamicRange(.standard)
                         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                         .padding(6)
+                } else {
+                    ProgressView().controlSize(.mini).opacity(0.45)
                 }
             }
         .overlay(alignment: .bottom) { RatingBadge(item: item).padding(5) }
@@ -153,7 +162,11 @@ private struct ListRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Group {
-                if let t = item.thumbnail { Image(nsImage: t).resizable().scaledToFit().padding(2) }
+                if let t = item.thumbnail {
+                    Image(nsImage: t).resizable().scaledToFit()
+                        .allowedDynamicRange(.standard)
+                        .padding(2)
+                }
                 else { Color.clear }
             }
             .frame(width: thumb, height: thumb)

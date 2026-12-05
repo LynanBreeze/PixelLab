@@ -81,16 +81,61 @@ final class RenderService {
         thumbs.insert(item.id)
         let url = item.url
         Task(priority: .utility) {
-            await waitForLaunchPreview()
-            var r = await Task.detached(priority: .utility) { Renderer.embeddedThumbnail(url, maxEdge: 400) }.value
-            if r == nil {
-                r = await Renderer.shared.fallbackThumbnail(url: url, maxEdge: 400)
+            // 1. Fast disk cache read (~1ms, off Renderer actor & GPU): show immediately if cached.
+            let expectedTag = await Task.detached(priority: .utility) {
+                SettingsStore.settingsTag(for: url)
+            }.value
+            if let cached = await Task.detached(priority: .utility, operation: {
+                ThumbnailStore.read(for: url, expectedTag: expectedTag).map { Rendered(image: $0) }
+            }).value {
+                if item.thumbnail == nil { setThumbnail(item, cached.image) }
+                thumbs.remove(item.id)
+                return
             }
-            if let cg = r?.image, item.thumbnail == nil { setThumbnail(item, cg) }
-            // Photos edited in an earlier session get a thumbnail with their edits.
-            if await Task.detached(priority: .utility, operation: { SettingsStore.hasSettings(url) }).value {
-                await ensureDefaults(item)
-                if let cg = await Renderer.shared.thumbnail(url: url, params: item.params) { setThumbnail(item, cg) }
+
+            // 2. Cache miss: yield decoder & GPU to the main launch preview first.
+            await waitForLaunchPreview()
+            if item.thumbnail != nil { thumbs.remove(item.id); return }
+
+            let isRAW = AppModel.isRAW(url)
+            let isEdited = expectedTag != SettingsStore.origTag
+            if !isEdited {
+                // Unedited photos: use parallel embedded/ImageIO thumbnail (matching orientation
+                // & SDR tone) and cache as .plthumb without blocking the Renderer actor.
+                var r: Rendered?
+                if isRAW {
+                    r = await Task.detached(priority: .utility) { Renderer.embeddedThumbnail(url, maxEdge: 400) }.value
+                    if r == nil {
+                        r = await Renderer.shared.fallbackThumbnail(url: url, maxEdge: 400)
+                    }
+                } else {
+                    r = await Task.detached(priority: .utility) { Renderer.rasterThumbnail(url, maxEdge: 400) }.value
+                }
+                if let r {
+                    if item.thumbnail == nil { setThumbnail(item, r.image) }
+                    Task.detached(priority: .utility) {
+                        ThumbnailStore.write(photoURL: url, image: r.image, tag: expectedTag)
+                    }
+                }
+                thumbs.remove(item.id)
+                return
+            }
+
+            // Edited photo: render the edited thumbnail directly (avoiding an unedited -> edited jump)
+            // and cache it as .plthumb.
+            await ensureDefaults(item)
+            if let cg = await Renderer.shared.thumbnail(url: url, params: item.params) {
+                setThumbnail(item, cg)
+                let wrapped = Rendered(image: cg)
+                Task.detached(priority: .utility) {
+                    ThumbnailStore.write(photoURL: url, image: wrapped.image, tag: expectedTag)
+                }
+            } else {
+                var fallback = await Task.detached(priority: .utility) { Renderer.embeddedThumbnail(url, maxEdge: 400) }.value
+                if fallback == nil {
+                    fallback = await Renderer.shared.fallbackThumbnail(url: url, maxEdge: 400)
+                }
+                if let cg = fallback?.image, item.thumbnail == nil { setThumbnail(item, cg) }
             }
             thumbs.remove(item.id)
         }
@@ -161,6 +206,26 @@ final class RenderService {
         for item in items where !item.sdrFallback.isEmpty { item.sdrFallback = [] }
     }
 
+    private var stageTokens: [UUID: Int] = [:]
+
+    private func beginStage(_ item: ImageItem, _ text: String) -> Int {
+        let token = (stageTokens[item.id] ?? 0) &+ 1
+        stageTokens[item.id] = token
+        item.renderStage = text
+        return token
+    }
+
+    private func updateStage(_ item: ImageItem, token: Int, _ text: String) {
+        guard stageTokens[item.id] == token else { return }
+        item.renderStage = text
+    }
+
+    private func endStage(_ item: ImageItem, token: Int) {
+        guard stageTokens[item.id] == token else { return }
+        stageTokens[item.id] = token &+ 1
+        item.renderStage = nil
+    }
+
     func render(_ items: [ImageItem]) { items.forEach(request) }
 
     func request(_ item: ImageItem) {
@@ -169,6 +234,7 @@ final class RenderService {
         inFlight.insert(id)
         if item.preview == nil { item.state = .rendering(0.3) }
         Task {
+            let token = beginStage(item, AppModel.isRAW(item.url) ? L("解析 RAW 参数…") : L("读取图片参数…"))
             await ensureDefaults(item)
             if item.preview == nil { item.state = .rendering(0.6) }
             var ok = true
@@ -180,16 +246,27 @@ final class RenderService {
                     fullResSignatures[id] = nil
                     if fullResOwner?.id == id { fullResTask?.cancel() }
                 }
-                if let r = await Renderer.shared.preview(url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof, gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots, maskOverlayID: sig.maskOverlayID) {
+                let onStage: @Sendable (String) -> Void = { stage in
+                    Task { @MainActor in self.updateStage(item, token: token, stage) }
+                }
+                if let r = await Renderer.shared.preview(url: item.url, params: sig.params, skip: sig.skip, sdrProof: sig.sdrProof, gainMapMask: sig.showGainMapMask, visualizeSpots: sig.visualizeSpots, maskOverlayID: sig.maskOverlayID, onStage: onStage) {
                     item.preview = r.image
                     item.previewSkip = sig.skip
                     item.histogram = r.histogram
-                    if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil, let t = Renderer.downscale(r.image, maxEdge: 400) { setThumbnail(item, t) }
+                    if sig.skip.isEmpty && !sig.sdrProof && !sig.showGainMapMask && !sig.visualizeSpots && sig.maskOverlayID == nil,
+                       let t = Renderer.downscale(r.image, maxEdge: 400) {
+                        setThumbnail(item, t)
+                        let tag = SettingsStore.hasPending(item)
+                            ? SettingsStore.settingsTag(for: sig.params)
+                            : SettingsStore.settingsTag(for: item.url)
+                        ThumbnailStore.scheduleWrite(photoURL: item.url, image: t, tag: tag)
+                    }
                 } else {
                     ok = false
                 }
             } while pending.contains(id)
             item.state = ok ? .ready : .failed(L("无法解码"))
+            endStage(item, token: token)
             openLaunchGate()
             if ok, NSApp?.isActive == false { prepareInactiveSDR([item]) }
             // The unedited "before" image is only needed for compare, so it follows the preview.
@@ -203,18 +280,39 @@ final class RenderService {
         }
     }
 
-    // Style previews refresh after edits settle, so they never slow down a drag.
+    // Style previews refresh after edits settle, so they never slow down a drag,
+    // and only run while the Looks section is expanded.
     private var templateTasks: [UUID: Task<Void, Never>] = [:]
+    private var templateParams: [UUID: Params] = [:]
+    var templatesEnabled = false {
+        didSet {
+            guard templatesEnabled != oldValue else { return }
+            if !templatesEnabled {
+                templateTasks.values.forEach { $0.cancel() }
+                templateTasks.removeAll()
+            }
+        }
+    }
 
     func scheduleTemplates(_ item: ImageItem) {
+        guard templatesEnabled else { return }
+        if templateParams[item.id] == item.params, !item.templates.isEmpty { return }
         templateTasks[item.id]?.cancel()
         templateTasks[item.id] = Task(priority: .utility) {
             await waitForLaunchPreview()
+            guard !Task.isCancelled, templatesEnabled else { return }
+            await ensureDefaults(item)
+            guard !Task.isCancelled, templatesEnabled else { return }
             try? await Task.sleep(for: .milliseconds(item.templates.isEmpty ? 0 : 400))
-            if Task.isCancelled { return }
-            let t = await Renderer.shared.templates(url: item.url, params: item.params)
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, templatesEnabled else { return }
+            let params = item.params
+            if templateParams[item.id] == params, !item.templates.isEmpty { return }
+            let token = item.renderStage == nil ? beginStage(item, L("渲染调色模板…")) : nil
+            defer { if let token { endStage(item, token: token) } }
+            let t = await Renderer.shared.templates(url: item.url, params: params)
+            guard !Task.isCancelled, templatesEnabled else { return }
             item.templates = t.images
+            templateParams[item.id] = params
         }
     }
 
@@ -263,7 +361,14 @@ final class RenderService {
             guard !Task.isCancelled, isZoomed, fullResOwner?.id == item.id else { return }
             guard await Renderer.shared.hasHigherNativeResolution(url: item.url) else { return }
             item.fullResLoading = true
-            defer { if fullResOwner?.id == item.id { item.fullResLoading = false } }
+            let token = beginStage(item, L("加载全分辨率预览…"))
+            defer {
+                if fullResOwner?.id == item.id { item.fullResLoading = false }
+                endStage(item, token: token)
+            }
+            let onStage: @Sendable (String) -> Void = { stage in
+                Task { @MainActor in self.updateStage(item, token: token, stage) }
+            }
             if zoomedCompareOn && item.fullResBefore == nil, let d = item.defaults {
                 if let b = await Renderer.shared.preview(url: item.url, params: d, histogram: false, fullRes: true)?.image,
                    !Task.isCancelled, isZoomed, fullResOwner?.id == item.id {
@@ -276,7 +381,7 @@ final class RenderService {
                     url: item.url, params: latestSig.params, histogram: false,
                     skip: latestSig.skip, sdrProof: latestSig.sdrProof,
                     gainMapMask: latestSig.showGainMapMask, visualizeSpots: latestSig.visualizeSpots,
-                    maskOverlayID: latestSig.maskOverlayID, fullRes: true
+                    maskOverlayID: latestSig.maskOverlayID, fullRes: true, onStage: onStage
                 ), !Task.isCancelled, isZoomed, fullResOwner?.id == item.id, signature(for: item) == latestSig {
                     item.fullResPreview = r.image
                     fullResSignatures[item.id] = latestSig
