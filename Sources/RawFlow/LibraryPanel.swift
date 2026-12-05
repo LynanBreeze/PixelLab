@@ -23,6 +23,9 @@ struct LibraryPanel: View {
                         .buttonStyle(.glass)
                         .help(L("导入文件夹"))
                 } else {
+                    Button { model.rescanLibrary() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.glass)
+                        .help(L("重新扫描"))
                     FilterButton()
                 }
             }

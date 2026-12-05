@@ -275,6 +275,7 @@ final class AppModel {
 
     /// Folders imported in earlier sessions, reopened at launch.
     private var restored = false
+    private var importedFolders: [URL] = []
 
     func restoreLibrary() {
         guard !restored else { return }
@@ -342,12 +343,45 @@ final class AppModel {
 
     func importFolder(_ folder: URL, remember: Bool = true) {
         if remember { rememberFolder(folder) }
+        let stdPath = folder.standardizedFileURL.path
+        if !importedFolders.contains(where: { $0.standardizedFileURL.path == stdPath }) {
+            importedFolders.append(folder)
+        }
         let files = (try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ))?
             .filter { Self.supportedExtensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
         addImageFiles(files)
+    }
+
+    /// Re-scans all imported folders for newly added photos and drops files removed from disk.
+    func rescanLibrary() {
+        var folders: [URL] = []
+        var seen: Set<String> = []
+        func appendFolder(_ u: URL) {
+            var isDir: ObjCBool = false
+            let path = u.standardizedFileURL.path
+            guard !seen.contains(path),
+                  FileManager.default.fileExists(atPath: path, isDirectory: &isDir),
+                  isDir.boolValue else { return }
+            seen.insert(path)
+            folders.append(u)
+        }
+        for u in importedFolders { appendFolder(u) }
+        for d in UserDefaults.standard.array(forKey: "library.folders") as? [Data] ?? [] {
+            var stale = false
+            if let u = try? URL(resolvingBookmarkData: d, options: [.withoutUI], bookmarkDataIsStale: &stale) {
+                appendFolder(u)
+            }
+        }
+        images.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
+        for folder in folders { importFolder(folder, remember: false) }
+        let validIDs = Set(images.map(\.id))
+        selection = selection.intersection(validIDs)
+        if selection.isEmpty, let first = visibleImages.first ?? images.first {
+            selection = [first.id]
+        }
     }
 
     private func addImageFiles(_ files: [URL]) {

@@ -113,6 +113,7 @@
 "同步（含裁切、旋转与透视）" = "Sync (incl. Crop, Rotation & Perspective)";
 "将「%@」的星标、旗标与色标同步到其他 %d 张" = "Sync “%@” Rating, Flag & Label to %d Others";
 "筛选" = "Filter";
+"重新扫描" = "Rescan";
 "清除" = "Clear";
 "星级" = "Rating";
 "不限" = "Any";
@@ -211,6 +212,15 @@
 "在左侧选中照片后可以调整参数" = "Select a photo in the library to adjust it";
 "基础曲线" = "Base Curve";
 "白平衡" = "White Balance";
+"预设" = "Preset";
+"按拍摄设置" = "As Shot";
+"日光" = "Daylight";
+"阴天" = "Cloudy";
+"背阴" = "Shade";
+"钨丝灯" = "Tungsten";
+"荧光灯" = "Fluorescent";
+"闪光灯" = "Flash";
+"自定义" = "Custom";
 "色彩" = "Colour";
 "锐化" = "Sharpening";
 "锐度" = "Sharpness";

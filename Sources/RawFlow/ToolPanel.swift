@@ -100,6 +100,7 @@ struct ToolPanel: View {
                 LevelsEditor()
             case .color:
                 SectionHeader(title: L("白平衡"), icon: "thermometer.medium", dropper: .whiteBalance) { model.resetGroup([\.temperature, \.tint]) }
+                WhiteBalancePresetRow()
                 SliderRow(L("色温"), \.temperature, 2000...12000, unit: " K", fmt: "%.0f",
                           gradient: [Color(red: 0.3, green: 0.5, blue: 1), .white, Color(red: 1, green: 0.7, blue: 0.2)])
                 SliderRow(L("色调"), \.tint, -150...150, fmt: "%+.0f",
@@ -1174,5 +1175,100 @@ struct MaskControls: View {
             resetValue: 0.0,
             onReset: { model.mutateSelectedMask { $0.adjust[keyPath: key] = 0.0 } }
         )
+    }
+}
+
+private enum WhiteBalancePreset: String, CaseIterable, Identifiable {
+    case asShot, daylight, cloudy, shade, tungsten, fluorescent, flash, custom
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .asShot:      L("按拍摄设置")
+        case .daylight:    L("日光")
+        case .cloudy:      L("阴天")
+        case .shade:       L("背阴")
+        case .tungsten:    L("钨丝灯")
+        case .fluorescent: L("荧光灯")
+        case .flash:       L("闪光灯")
+        case .custom:      L("自定义")
+        }
+    }
+
+    var values: (temperature: Double, tint: Double)? {
+        switch self {
+        case .daylight:    (5500, 10)
+        case .cloudy:      (6500, 10)
+        case .shade:       (7500, 10)
+        case .tungsten:    (2850, 0)
+        case .fluorescent: (3800, 21)
+        case .flash:       (5500, 0)
+        case .asShot, .custom: nil
+        }
+    }
+
+    static let standardPresets: [WhiteBalancePreset] = [.daylight, .cloudy, .shade, .tungsten, .fluorescent, .flash]
+
+    static func match(params: Params, defaults: Params?) -> WhiteBalancePreset {
+        if let d = defaults, abs(params.temperature - d.temperature) < 1.0, abs(params.tint - d.tint) < 0.5 {
+            return .asShot
+        }
+        for preset in standardPresets {
+            if let v = preset.values, abs(params.temperature - v.temperature) < 1.0, abs(params.tint - v.tint) < 0.5 {
+                return preset
+            }
+        }
+        return defaults == nil ? .asShot : .custom
+    }
+}
+
+private struct WhiteBalancePresetRow: View {
+    @Environment(AppModel.self) var model
+
+    private var current: WhiteBalancePreset {
+        guard let item = model.primarySelection else { return .asShot }
+        return WhiteBalancePreset.match(params: item.params, defaults: item.defaults)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(L("预设"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("", selection: Binding(
+                get: { current },
+                set: { apply($0) }
+            )) {
+                Text(WhiteBalancePreset.asShot.label).tag(WhiteBalancePreset.asShot)
+                Divider()
+                ForEach(WhiteBalancePreset.standardPresets) { preset in
+                    Text(preset.label).tag(preset)
+                }
+                if current == .custom {
+                    Divider()
+                    Text(WhiteBalancePreset.custom.label).tag(WhiteBalancePreset.custom)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 156)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func apply(_ preset: WhiteBalancePreset) {
+        switch preset {
+        case .asShot:
+            model.resetGroup([\.temperature, \.tint])
+        case .custom:
+            break
+        default:
+            guard let v = preset.values else { return }
+            model.mutate(title: "\(L("白平衡")) · \(preset.label)", icon: "thermometer.medium") {
+                $0.temperature = v.temperature
+                $0.tint = v.tint
+            }
+        }
     }
 }
