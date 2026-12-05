@@ -67,13 +67,56 @@ struct MaskAdjust: Equatable, Sendable, Codable {
     var tint: Double = 0.0
     var saturation: Double = 0.0
     // 细节
+    var texture: Double = 0.0
     var clarity: Double = 0.0
+    var dehaze: Double = 0.0
     var sharpness: Double = 0.0
+    var defringePurple: Double = 0.0
+    var defringePurpleHueLo: Double = 225.0
+    var defringePurpleHueHi: Double = 350.0
+    var defringeGreen: Double = 0.0
+    var defringeGreenHueLo: Double = 75.0
+    var defringeGreenHueHi: Double = 175.0
+    var defringeRadius: Double = 0.4
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
+        highlights = try c.decodeIfPresent(Double.self, forKey: .highlights) ?? 0
+        shadows = try c.decodeIfPresent(Double.self, forKey: .shadows) ?? 0
+        whites = try c.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        blacks = try c.decodeIfPresent(Double.self, forKey: .blacks) ?? 0
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 0
+        texture = try c.decodeIfPresent(Double.self, forKey: .texture) ?? 0
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? 0
+        dehaze = try c.decodeIfPresent(Double.self, forKey: .dehaze) ?? 0
+        sharpness = try c.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0
+        defringePurple = try c.decodeIfPresent(Double.self, forKey: .defringePurple) ?? 0
+        defringePurpleHueLo = try c.decodeIfPresent(Double.self, forKey: .defringePurpleHueLo) ?? 225.0
+        defringePurpleHueHi = try c.decodeIfPresent(Double.self, forKey: .defringePurpleHueHi) ?? 350.0
+        defringeGreen = try c.decodeIfPresent(Double.self, forKey: .defringeGreen) ?? 0
+        defringeGreenHueLo = try c.decodeIfPresent(Double.self, forKey: .defringeGreenHueLo) ?? 75.0
+        defringeGreenHueHi = try c.decodeIfPresent(Double.self, forKey: .defringeGreenHueHi) ?? 175.0
+        defringeRadius = try c.decodeIfPresent(Double.self, forKey: .defringeRadius) ?? 0.4
+    }
+
+    var hasToneColorOrBasicDetail: Bool {
+        exposure != 0 || contrast != 0 || highlights != 0 || shadows != 0
+            || whites != 0 || blacks != 0 || temperature != 0 || tint != 0
+            || saturation != 0 || clarity != 0 || sharpness != 0
+    }
+
+    var hasDetailEffects: Bool {
+        abs(texture) > 0.001 || abs(dehaze) > 0.001 || defringePurple > 0.001 || defringeGreen > 0.001
+    }
 
     var isIdentity: Bool {
-        exposure == 0 && contrast == 0 && highlights == 0 && shadows == 0
-            && whites == 0 && blacks == 0 && temperature == 0 && tint == 0
-            && saturation == 0 && clarity == 0 && sharpness == 0
+        !hasToneColorOrBasicDetail && !hasDetailEffects
     }
 }
 
@@ -177,21 +220,49 @@ enum MaskPipeline {
             }
 
             if needsAdjust {
-                let needsBlur = abs(mask.adjust.clarity) > 0.001 || mask.adjust.sharpness > 0.001
-                let blurred: CIImage
-                if needsBlur {
-                    let scale = max(cur.extent.width, cur.extent.height) / 2400.0
-                    let sigma = (abs(mask.adjust.clarity) > 0.001 ? 14.0 : 2.2) * max(0.35, scale)
-                    blurred = cur.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: cur.extent)
-                } else {
-                    blurred = cur
+                if mask.adjust.hasToneColorOrBasicDetail {
+                    let needsBlur = abs(mask.adjust.clarity) > 0.001 || mask.adjust.sharpness > 0.001
+                    let blurred: CIImage
+                    if needsBlur {
+                        let scale = max(cur.extent.width, cur.extent.height) / 2400.0
+                        let sigma = (abs(mask.adjust.clarity) > 0.001 ? 14.0 : 2.2) * max(0.35, scale)
+                        blurred = cur.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: cur.extent)
+                    } else {
+                        blurred = cur
+                    }
+                    if let res = try? MaskAdjustKernel.apply(
+                        withExtent: cur.extent,
+                        inputs: [cur, blurred, maskImg],
+                        arguments: ["adjust": mask.adjust]
+                    ) {
+                        cur = res
+                    }
                 }
-                if let res = try? MaskAdjustKernel.apply(
-                    withExtent: cur.extent,
-                    inputs: [cur, blurred, maskImg],
-                    arguments: ["adjust": mask.adjust]
-                ) {
-                    cur = res
+                if mask.adjust.hasDetailEffects {
+                    var fx = cur
+                    if mask.adjust.defringePurple > 0.001 || mask.adjust.defringeGreen > 0.001 {
+                        fx = HDRPipeline.defringe(
+                            fx,
+                            purple: mask.adjust.defringePurple,
+                            green: mask.adjust.defringeGreen,
+                            radius: mask.adjust.defringeRadius,
+                            purpleHue: (mask.adjust.defringePurpleHueLo, mask.adjust.defringePurpleHueHi),
+                            greenHue: (mask.adjust.defringeGreenHueLo, mask.adjust.defringeGreenHueHi)
+                        )
+                    }
+                    if abs(mask.adjust.dehaze) > 0.001 {
+                        fx = HDRPipeline.dehaze(fx, amount: mask.adjust.dehaze)
+                    }
+                    if abs(mask.adjust.texture) > 0.001 {
+                        fx = HDRPipeline.textureClarity(fx, texture: mask.adjust.texture, clarity: 0)
+                    }
+                    if let blended = try? MaskBlendKernel.apply(
+                        withExtent: cur.extent,
+                        inputs: [cur, fx, maskImg],
+                        arguments: [:]
+                    ) {
+                        cur = blended
+                    }
                 }
             }
 
@@ -1179,6 +1250,91 @@ private final class MaskRubylithKernel: CIImageProcessorKernel {
         float3 tint = float3(0.85f, 0.04f, 0.04f);
         float3 outRGB = mix(px.rgb, tint, m * 0.45f);
         outTex.write(float4(outRGB, px.a), gid);
+    }
+    """
+}
+
+// MARK: - Mask Detail Blend Kernel
+
+private struct MaskBlendUniforms {
+    var dx0: Int32; var dy0: Int32
+    var dx1: Int32; var dy1: Int32
+    var dx2: Int32; var dy2: Int32
+}
+
+private final class MaskBlendKernel: CIImageProcessorKernel {
+    private static let pso: MTLComputePipelineState? = {
+        guard let dev = HDRPipeline.device,
+              let lib = try? dev.makeLibrary(source: mslSource, options: nil),
+              let fn = lib.makeFunction(name: "maskBlend") else { return nil }
+        return try? dev.makeComputePipelineState(function: fn)
+    }()
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+    override class var outputFormat: CIFormat { .RGBAh }
+    override class var synchronizeInputs: Bool { false }
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let pso, let inputs, inputs.count >= 3,
+              let baseTex = inputs[0].metalTexture,
+              let fxTex = inputs[1].metalTexture,
+              let maskTex = inputs[2].metalTexture,
+              let outTex = output.metalTexture,
+              let cmd = output.metalCommandBuffer,
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+
+        var u = MaskBlendUniforms(
+            dx0: Int32((output.region.minX - inputs[0].region.minX).rounded()),
+            dy0: Int32((inputs[0].region.maxY - output.region.maxY).rounded()),
+            dx1: Int32((output.region.minX - inputs[1].region.minX).rounded()),
+            dy1: Int32((inputs[1].region.maxY - output.region.maxY).rounded()),
+            dx2: Int32((output.region.minX - inputs[2].region.minX).rounded()),
+            dy2: Int32((inputs[2].region.maxY - output.region.maxY).rounded())
+        )
+        enc.setComputePipelineState(pso)
+        enc.setTexture(baseTex, index: 0)
+        enc.setTexture(fxTex, index: 1)
+        enc.setTexture(maskTex, index: 2)
+        enc.setTexture(outTex, index: 3)
+        enc.setBytes(&u, length: MemoryLayout<MaskBlendUniforms>.stride, index: 0)
+
+        let w = outTex.width, h = outTex.height
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: ((w + 15) / 16) * 16, height: ((h + 15) / 16) * 16, depth: 1)
+        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+    }
+
+    private static let mslSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct MaskBlendUniforms {
+        int dx0; int dy0;
+        int dx1; int dy1;
+        int dx2; int dy2;
+    };
+
+    kernel void maskBlend(texture2d<float, access::read> baseTex [[texture(0)]],
+                          texture2d<float, access::read> fxTex [[texture(1)]],
+                          texture2d<float, access::read> maskTex [[texture(2)]],
+                          texture2d<float, access::write> outTex [[texture(3)]],
+                          constant MaskBlendUniforms &u [[buffer(0)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
+        int x0 = clamp(int(gid.x) + u.dx0, 0, int(baseTex.get_width()) - 1);
+        int y0 = clamp(int(gid.y) + u.dy0, 0, int(baseTex.get_height()) - 1);
+        int x1 = clamp(int(gid.x) + u.dx1, 0, int(fxTex.get_width()) - 1);
+        int y1 = clamp(int(gid.y) + u.dy1, 0, int(fxTex.get_height()) - 1);
+        int x2 = clamp(int(gid.x) + u.dx2, 0, int(maskTex.get_width()) - 1);
+        int y2 = clamp(int(gid.y) + u.dy2, 0, int(maskTex.get_height()) - 1);
+
+        float4 base = baseTex.read(uint2(x0, y0));
+        float4 fx = fxTex.read(uint2(x1, y1));
+        float m = clamp(maskTex.read(uint2(x2, y2)).r, 0.0f, 1.0f);
+        outTex.write(float4(mix(base.rgb, fx.rgb, m), base.a), gid);
     }
     """
 }

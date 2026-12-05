@@ -209,23 +209,57 @@ struct SliderRow: View {
 struct HueRangeSlider: View {
     @Environment(AppModel.self) var model
     let label: String
-    let loKey: WritableKeyPath<Params, Double>
-    let hiKey: WritableKeyPath<Params, Double>
+    let loKey: WritableKeyPath<Params, Double>?
+    let hiKey: WritableKeyPath<Params, Double>?
+    let customLo: Double?
+    let customHi: Double?
+    let onSet: ((Double, Double) -> Void)?
+    let onReset: (() -> Void)?
     let domain: ClosedRange<Double>
     var minSpan: Double = 10
+
+    init(label: String, loKey: WritableKeyPath<Params, Double>, hiKey: WritableKeyPath<Params, Double>,
+         domain: ClosedRange<Double>, minSpan: Double = 10) {
+        self.label = label; self.loKey = loKey; self.hiKey = hiKey
+        self.customLo = nil; self.customHi = nil; self.onSet = nil; self.onReset = nil
+        self.domain = domain; self.minSpan = minSpan
+    }
+
+    init(label: String, lo: Double, hi: Double, domain: ClosedRange<Double>, minSpan: Double = 10,
+         onSet: @escaping (Double, Double) -> Void, onReset: @escaping () -> Void) {
+        self.label = label; self.loKey = nil; self.hiKey = nil
+        self.customLo = lo; self.customHi = hi; self.onSet = onSet; self.onReset = onReset
+        self.domain = domain; self.minSpan = minSpan
+    }
 
     private enum DragTarget { case lo, hi, band(startLo: Double, startHi: Double) }
     @State private var dragTarget: DragTarget?
     @State private var hovering = false
 
     private var lo: Double {
-        let v = model.primarySelection?.params[keyPath: loKey] ?? domain.lowerBound
+        let v = customLo ?? (loKey.flatMap { model.primarySelection?.params[keyPath: $0] }) ?? domain.lowerBound
         return min(domain.upperBound - minSpan, max(domain.lowerBound, v))
     }
 
     private var hi: Double {
-        let v = model.primarySelection?.params[keyPath: hiKey] ?? domain.upperBound
+        let v = customHi ?? (hiKey.flatMap { model.primarySelection?.params[keyPath: $0] }) ?? domain.upperBound
         return max(lo + minSpan, min(domain.upperBound, v))
+    }
+
+    private func writeRange(_ newLo: Double, _ newHi: Double) {
+        if let onSet {
+            onSet(newLo, newHi)
+        } else if let loKey, let hiKey {
+            model.mutate(coalesce: "hueRange") {
+                $0[keyPath: loKey] = newLo
+                $0[keyPath: hiKey] = newHi
+            }
+        }
+    }
+
+    private func resetRange() {
+        if let onReset { onReset() }
+        else if let loKey, let hiKey { model.resetGroup([loKey, hiKey]) }
     }
 
     private var spectrumColors: [Color] {
@@ -241,7 +275,7 @@ struct HueRangeSlider: View {
     var body: some View {
         HStack(spacing: 4) {
             bar
-            Button { model.resetGroup([loKey, hiKey]) } label: { ResetGlyph().frame(height: 30) }
+            Button { resetRange() } label: { ResetGlyph().frame(height: 30) }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .opacity(hovering ? 1 : 0)
@@ -312,24 +346,21 @@ struct HueRangeSlider: View {
                     switch dragTarget {
                     case .lo:
                         let newLo = min(curHi - minSpan, max(domain.lowerBound, degAtX))
-                        model.mutate(coalesce: "hueRange") { $0[keyPath: loKey] = newLo }
+                        writeRange(newLo, curHi)
                     case .hi:
                         let newHi = max(curLo + minSpan, min(domain.upperBound, degAtX))
-                        model.mutate(coalesce: "hueRange") { $0[keyPath: hiKey] = newHi }
+                        writeRange(curLo, newHi)
                     case .band(let startLo, let startHi):
                         let delta = Double(v.translation.width / w) * span
                         let width = startHi - startLo
                         let newLo = min(domain.upperBound - width, max(domain.lowerBound, startLo + delta))
-                        model.mutate(coalesce: "hueRange") {
-                            $0[keyPath: loKey] = newLo
-                            $0[keyPath: hiKey] = newLo + width
-                        }
+                        writeRange(newLo, newLo + width)
                     case nil:
                         break
                     }
                 }
                 .onEnded { _ in dragTarget = nil })
-            .onTapGesture(count: 2) { model.resetGroup([loKey, hiKey]) }
+            .onTapGesture(count: 2) { resetRange() }
         }
         .frame(height: 30)
     }
@@ -1033,12 +1064,70 @@ struct MaskControls: View {
 
                 SectionHeader(title: L("局部细节"), icon: "sparkles") {
                     model.mutateSelectedMask {
-                        $0.adjust.clarity = 0; $0.adjust.sharpness = 0
+                        $0.adjust.texture = 0; $0.adjust.clarity = 0; $0.adjust.dehaze = 0; $0.adjust.sharpness = 0
                     }
                 }
                 .padding(.top, 6)
+                maskAdjustSlider(L("纹理"), \.texture, -1...1, mask: mask)
                 maskAdjustSlider(L("清晰度"), \.clarity, -1...1, mask: mask)
+                maskAdjustSlider(L("去雾"), \.dehaze, -1...1, mask: mask)
                 maskAdjustSlider(L("锐化"), \.sharpness, 0...1, centered: false, fmt: "%.2f", mask: mask)
+
+                SectionHeader(title: L("局部去边"), icon: "camera.filters") {
+                    model.mutateSelectedMask {
+                        $0.adjust.defringePurple = 0; $0.adjust.defringePurpleHueLo = 225; $0.adjust.defringePurpleHueHi = 350
+                        $0.adjust.defringeGreen = 0; $0.adjust.defringeGreenHueLo = 75; $0.adjust.defringeGreenHueHi = 175
+                        $0.adjust.defringeRadius = 0.4
+                    }
+                }
+                .padding(.top, 6)
+                maskAdjustSlider(L("去紫边"), \.defringePurple, 0...1, centered: false, fmt: "%.2f", mask: mask)
+                HueRangeSlider(
+                    label: L("紫边色度"),
+                    lo: mask.adjust.defringePurpleHueLo,
+                    hi: mask.adjust.defringePurpleHueHi,
+                    domain: 200...360,
+                    onSet: { lo, hi in
+                        model.mutateSelectedMask(coalesce: "mask.purpleHue") {
+                            $0.adjust.defringePurpleHueLo = lo
+                            $0.adjust.defringePurpleHueHi = hi
+                        }
+                    },
+                    onReset: {
+                        model.mutateSelectedMask {
+                            $0.adjust.defringePurpleHueLo = 225
+                            $0.adjust.defringePurpleHueHi = 350
+                        }
+                    }
+                )
+                maskAdjustSlider(L("去绿边"), \.defringeGreen, 0...1, centered: false, fmt: "%.2f", mask: mask)
+                HueRangeSlider(
+                    label: L("绿边色度"),
+                    lo: mask.adjust.defringeGreenHueLo,
+                    hi: mask.adjust.defringeGreenHueHi,
+                    domain: 40...200,
+                    onSet: { lo, hi in
+                        model.mutateSelectedMask(coalesce: "mask.greenHue") {
+                            $0.adjust.defringeGreenHueLo = lo
+                            $0.adjust.defringeGreenHueHi = hi
+                        }
+                    },
+                    onReset: {
+                        model.mutateSelectedMask {
+                            $0.adjust.defringeGreenHueLo = 75
+                            $0.adjust.defringeGreenHueHi = 175
+                        }
+                    }
+                )
+                BarSlider(
+                    label: L("边缘范围"),
+                    value: Binding(
+                        get: { mask.adjust.defringeRadius },
+                        set: { v in model.mutateSelectedMask(coalesce: "mask.defringeRadius") { $0.adjust.defringeRadius = v } }
+                    ),
+                    range: 0...1, centered: false, fmt: "%.2f", resetValue: 0.4,
+                    onReset: { model.mutateSelectedMask { $0.adjust.defringeRadius = 0.4 } }
+                )
             }
         }
     }

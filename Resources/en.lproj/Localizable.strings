@@ -465,3 +465,4 @@
 "竖直" = "Vertical";
 "优先按陀螺仪数据自动水平，无陀螺仪数据时自动识别地平线" = "Auto-level using gyroscope data when available, otherwise detect horizon";
 "已按陀螺仪水平矫正" = "Leveled using gyroscope data";
+"局部去边" = "Local Defringe";
