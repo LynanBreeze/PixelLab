@@ -535,8 +535,10 @@ actor Renderer {
             }
             onStage?(L("渲染 HDR 预览…"))
             if let ov = overlayMask { finalImg = MaskPipeline.applyOverlay(finalImg, mask: ov, cacheKeyPrefix: maskKey) }
-            guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: .RGBAh,
-                                             colorSpace: HDRPipeline.workingSpace, deferred: false, calculateHDRStats: true)
+            let previewCS = CGColorSpace(name: CGColorSpace.displayP3_PQ) ?? HDRPipeline.workingSpace
+            let previewFmt: CIFormat = previewCS.name == CGColorSpace.displayP3_PQ ? .RGBA16 : .RGBAh
+            guard let cg = ctx.createCGImage(finalImg, from: finalImg.extent, format: previewFmt,
+                                             colorSpace: previewCS, deferred: false, calculateHDRStats: true)
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
