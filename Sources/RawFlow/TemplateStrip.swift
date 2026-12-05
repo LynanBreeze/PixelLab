@@ -23,6 +23,10 @@ struct TemplateStrip: View {
     var body: some View {
         let item = model.primarySelection
         let current = item?.params.style ?? "none"
+        let hasCameraOrLUT = (item?.params.cameraLook == true) || !(item?.params.customLUT.isEmpty ?? true)
+        let isSelected: (String) -> Bool = { id in
+            id == "none" ? (current == "none" && !hasCameraOrLUT) : (current == id)
+        }
         // In-Camera looks are tuned for Sony RAW; other files only get Custom.
         let cameraAvailable = item?.isSonyRAW ?? true
         let shown: TemplateCategory = cameraAvailable ? category : .custom
@@ -70,7 +74,7 @@ struct TemplateStrip: View {
                 ScrollView {
                     LazyVStack(spacing: 4) {
                         ForEach(Look.cameraMenu, id: \.id) { s in
-                            LookRow(id: s.id, name: s.name, item: item, current: current == s.id)
+                            LookRow(id: s.id, name: s.name, item: item, current: isSelected(s.id))
                         }
                     }
                 }
@@ -101,7 +105,7 @@ struct TemplateStrip: View {
                             Divider().padding(.vertical, 4)
                         }
                         ForEach(Look.customMenu, id: \.id) { s in
-                            LookRow(id: s.id, name: s.name, item: item, current: current == s.id)
+                            LookRow(id: s.id, name: s.name, item: item, current: isSelected(s.id))
                         }
                     }
                 }
@@ -127,6 +131,7 @@ struct TemplateStrip: View {
         if let first = added.first {
             model.mutate {
                 if $0.style != "none" || $0.styleAmount != 1 { Look.switchTo("none", &$0) }
+                $0.cameraLook = false
                 $0.customLUT = first.id
                 $0.customLUTAmount = 1.0
             }
@@ -204,7 +209,17 @@ private struct LookRow: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
         .contentShape(Rectangle())
-        .onTapGesture { if !current { model.mutate { Look.switchTo(id, &$0) } } }
+        .onTapGesture {
+            if !current {
+                model.mutate {
+                    Look.switchTo(id, &$0)
+                    if id == "none" {
+                        $0.cameraLook = false
+                        $0.customLUT = ""
+                    }
+                }
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { g in
@@ -281,7 +296,11 @@ private struct CameraLookRow: View {
         .onTapGesture {
             model.mutate {
                 $0.cameraLook.toggle()
-                if $0.cameraLook && $0.cameraLookAmount <= 0.01 { $0.cameraLookAmount = 1.0 }
+                if $0.cameraLook {
+                    if $0.style != "none" || $0.styleAmount != 1 { Look.switchTo("none", &$0) }
+                    $0.customLUT = ""
+                    if $0.cameraLookAmount <= 0.01 { $0.cameraLookAmount = 1.0 }
+                }
             }
         }
         .gesture(
@@ -350,6 +369,7 @@ private struct CustomLUTRow: View {
                     $0.customLUT = ""
                 } else {
                     if $0.style != "none" || $0.styleAmount != 1 { Look.switchTo("none", &$0) }
+                    $0.cameraLook = false
                     $0.customLUT = lut.id
                     if $0.customLUTAmount <= 0.01 { $0.customLUTAmount = 1.0 }
                 }

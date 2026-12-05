@@ -93,6 +93,23 @@ actor Renderer {
     private var fullResRasterCache: (url: URL, raster: RasterSource)?
     private var raw9ResourcesReady: Set<String> = []
 
+    private struct GainMapPreviewKey: Equatable {
+        let url: URL
+        let baseParams: Params
+        let skip: RenderSkip
+        let fullRes: Bool
+    }
+
+    private struct GainMapPreviewCache {
+        let key: GainMapPreviewKey
+        let hdr: CIImage
+        let sdr: CIImage
+        let gmData: Data?
+        let appleGM: (cgImage: CGImage, minStops: Double, maxStops: Double, gamma: Double, resized: Bool)?
+    }
+
+    private var gainMapPreviewCache: GainMapPreviewCache?
+
     /// Returns the Apple RAW 9 AI demosaic/denoise decoder version if supported for this Bayer RAW.
     /// Apple ProRAW (`isLocalToneMapSupported`) is excluded because it is already linear RGB
     /// and `9.dng` can crop when downscaled.
@@ -329,6 +346,55 @@ actor Renderer {
         return HDRPipeline.toneMapToSDR(hdrImg, ctx: ctx)
     }
 
+    private func gainMapPreviewEntry(
+        for f: DecodeSource, url: URL, params: Params,
+        maskKey: String, skip: RenderSkip, fullRes: Bool,
+        onStage: (@Sendable (String) -> Void)?
+    ) -> GainMapPreviewCache? {
+        var base = params
+        base.gainMap = GainMapParams(scale: params.gainMap.scale)
+        let key = GainMapPreviewKey(url: url, baseParams: base, skip: skip, fullRes: fullRes)
+        if let hit = gainMapPreviewCache, hit.key == key {
+            return hit
+        }
+
+        onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
+        guard var hdr = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
+        if let hdrCG = ctx.createCGImage(hdr, from: hdr.extent, format: .RGBAh,
+                                         colorSpace: HDRPipeline.workingSpace,
+                                         deferred: false, calculateHDRStats: true) {
+            hdr = CIImage(cgImage: hdrCG)
+        }
+        let sdrRaw = sdrBaseImage(for: f, url: url, params: params, hdrImg: hdr, cacheKeyPrefix: maskKey, skip: skip)
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)
+        let sdr: CIImage
+        if let p3, let sdrCG = ctx.createCGImage(sdrRaw, from: sdrRaw.extent, format: .RGBA8,
+                                                 colorSpace: p3, deferred: false) {
+            sdr = CIImage(cgImage: sdrCG)
+        } else {
+            sdr = sdrRaw
+        }
+
+        var gmData: Data? = nil
+        var appleGM: (cgImage: CGImage, minStops: Double, maxStops: Double, gamma: Double, resized: Bool)? = nil
+        if f.usesAppleISOGainMapPipeline, let p3 {
+            onStage?(L("生成 HDR Gain Map…"))
+            let gmScale = params.gainMap.scale.scale
+            if let data = encodeAppleISOGainMap(hdr: hdr, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale) {
+                gmData = data
+                appleGM = Self.extractISOGainMap(
+                    from: data,
+                    primaryWidth: Int(hdr.extent.width.rounded()),
+                    primaryHeight: Int(hdr.extent.height.rounded()),
+                    gainMapScale: gmScale
+                )
+            }
+        }
+        let entry = GainMapPreviewCache(key: key, hdr: hdr, sdr: sdr, gmData: gmData, appleGM: appleGM)
+        gainMapPreviewCache = entry
+        return entry
+    }
+
     func preview(url: URL, params: Params, histogram: Bool = true, skip: RenderSkip = [],
                  sdrProof: Bool = false, gainMapMask: Bool = false, visualizeSpots: Bool = false,
                  maskOverlayID: UUID? = nil, fullRes: Bool = false,
@@ -360,55 +426,40 @@ actor Renderer {
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
-        onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
-        guard let img = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
-        let gmScale = params.gainMap.scale.scale
-        if params.hdr && gainMapMask {
-            onStage?(L("计算 Gain Map 视图…"))
-            let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
-            if f.usesAppleISOGainMapPipeline,
-               let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-               let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale),
-               let appleGM = Self.extractISOGainMap(
-                from: gmData,
-                primaryWidth: Int(img.extent.width.rounded()),
-                primaryHeight: Int(img.extent.height.rounded()),
-                gainMapScale: gmScale
-               ) {
-                if params.gainMap.isIdentity {
-                    return Rendered(image: appleGM.cgImage, histogram: histogram ? Self.histogram(appleGM.cgImage, hdr: false) : nil)
-                }
-                let mask = HDRPipeline.applyGainMap(
-                    hdr: img, sdr: sdr, params: params.gainMap,
-                    headroomEV: params.hdrHeadroom, showMask: true,
-                    appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops, appleGM.gamma)
-                )
-                if let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8,
-                                              colorSpace: p3, deferred: false) {
-                    return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
-                }
-            }
-            let mask = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
-                                                headroomEV: params.hdrHeadroom, showMask: true)
-            guard let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8,
-                                             colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
+        if params.hdr && (gainMapMask || !sdrProof) {
+            guard let entry = gainMapPreviewEntry(for: f, url: url, params: params,
+                                                  maskKey: maskKey, skip: skip, fullRes: fullRes, onStage: onStage)
             else { return nil }
-            return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
-        }
-        if params.hdr && !sdrProof {
+            let img = entry.hdr
+            let sdr = entry.sdr
+            if gainMapMask {
+                onStage?(L("计算 Gain Map 视图…"))
+                if let appleGM = entry.appleGM, let p3 = CGColorSpace(name: CGColorSpace.displayP3) {
+                    if params.gainMap.isIdentity {
+                        return Rendered(image: appleGM.cgImage, histogram: histogram ? Self.histogram(appleGM.cgImage, hdr: false) : nil)
+                    }
+                    let mask = HDRPipeline.applyGainMap(
+                        hdr: img, sdr: sdr, params: params.gainMap,
+                        headroomEV: params.hdrHeadroom, showMask: true,
+                        appleGainMap: (CIImage(cgImage: appleGM.cgImage), appleGM.minStops, appleGM.maxStops, appleGM.gamma)
+                    )
+                    if let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8, colorSpace: p3, deferred: false) {
+                        return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
+                    }
+                }
+                let mask = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
+                                                    headroomEV: params.hdrHeadroom, showMask: true)
+                guard let cg = ctx.createCGImage(mask, from: mask.extent, format: .RGBA8,
+                                                 colorSpace: CGColorSpace(name: CGColorSpace.displayP3), deferred: false)
+                else { return nil }
+                return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: false) : nil)
+            }
+
             var finalImg = img
             if f.usesAppleISOGainMapPipeline {
-                onStage?(L("生成 HDR Gain Map…"))
-                let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
-                if let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-                   let gmData = encodeAppleISOGainMap(hdr: img, sdr: sdr, colorSpace: p3, quality: 0.92, gainMapScale: gmScale) {
+                if let gmData = entry.gmData {
                     onStage?(L("合成 HDR Gain Map…"))
-                    if let appleGM = Self.extractISOGainMap(
-                        from: gmData,
-                        primaryWidth: Int(img.extent.width.rounded()),
-                        primaryHeight: Int(img.extent.height.rounded()),
-                        gainMapScale: gmScale
-                    ) {
+                    if let appleGM = entry.appleGM {
                         if params.gainMap.isIdentity && !appleGM.resized,
                            let appleHDR = CIImage(data: gmData, options: [.expandToHDR: true]) {
                             finalImg = appleHDR
@@ -430,7 +481,6 @@ actor Renderer {
                 }
             } else if !params.gainMap.isIdentity || params.gainMap.scale != .half {
                 onStage?(L("合成 HDR Gain Map…"))
-                let sdr = sdrBaseImage(for: f, url: url, params: params, hdrImg: img, cacheKeyPrefix: maskKey, skip: skip)
                 finalImg = HDRPipeline.applyGainMap(hdr: img, sdr: sdr, params: params.gainMap,
                                                     headroomEV: params.hdrHeadroom, showMask: false,
                                                     forceReconstruct: true)
@@ -442,6 +492,8 @@ actor Renderer {
             else { return nil }
             return Rendered(image: cg, histogram: histogram ? Self.histogram(cg, hdr: true) : nil)
         }
+        onStage?(params.cameraLook ? L("匹配机内色彩…") : L("应用调色管线…"))
+        guard let img = build(f, params, url: url, cacheKeyPrefix: maskKey, skip: skip) else { return nil }
         onStage?(L("色调映射并渲染预览…"))
         var output = HDRPipeline.toneMapToSDR(img, ctx: ctx)
         if let ov = overlayMask { output = MaskPipeline.applyOverlay(output, mask: ov, cacheKeyPrefix: maskKey) }

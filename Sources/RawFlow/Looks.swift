@@ -60,10 +60,13 @@ struct Look: Sendable {
     }
 
     /// Takes the current template off (if any) and puts `id` on at full strength.
-    /// Built-in styles are mutually exclusive with custom `.cube` LUTs.
+    /// Built-in styles are mutually exclusive with in-camera looks (`cameraLook`) and custom `.cube` LUTs.
     static func switchTo(_ id: String, _ p: inout Params) {
         if let old = find(p.style) { old.apply(&p, from: p.styleAmount, to: 0) }
-        if id != "none" { p.customLUT = "" }
+        if id != "none" {
+            p.customLUT = ""
+            p.cameraLook = false
+        }
         p.style = id
         p.styleAmount = 1
         if let new = find(id) { new.apply(&p, from: 0, to: 1) }
