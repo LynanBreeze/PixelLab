@@ -1865,4 +1865,52 @@ struct HDRPipelineTests {
             #expect(Renderer.metadataHorizonAngle(for: arw) == nil)
         }
     }
+
+    @Test("ProRAW baselineExposure calibration fixes blown-out DNG while leaving normal ProRAWs untouched")
+    func proRAWBaselineExposureCalibration() async throws {
+        let broken = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/IMG_3558.DNG")
+        guard FileManager.default.fileExists(atPath: broken.path) else { return }
+
+        let ctx = CIContext(options: [.workingColorSpace: HDRPipeline.workingSpace, .workingFormat: CIFormat.RGBAh])
+        let calBE = try #require(CameraLookMatcher.shared.calibratedBaselineExposure(for: broken, context: ctx))
+        #expect(abs(calBE) < 0.5)
+
+        let normal = URL(fileURLWithPath: "/Users/lynan/Documents/RAW/IMG_2606.DNG")
+        if FileManager.default.fileExists(atPath: normal.path) {
+            #expect(CameraLookMatcher.shared.calibratedBaselineExposure(for: normal, context: ctx) == nil)
+        }
+
+        // Rendered SDR preview (with default ProRAW cameraLook = true) should closely match embedded preview.
+        let p = try #require(await Renderer.shared.defaults(for: broken))
+        let rendered = try #require(await Renderer.shared.preview(url: broken, params: p, histogram: false))
+        let src = try #require(CGImageSourceCreateWithURL(broken as CFURL, nil))
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 256,
+        ]
+        let thumb = try #require(CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary))
+
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let w = 128, h = 96
+        func sample(_ cg: CGImage) -> [UInt8] {
+            var buf = [UInt8](repeating: 0, count: w * h * 4)
+            buf.withUnsafeMutableBytes { ptr in
+                if let c = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                     bytesPerRow: w * 4, space: p3, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                }
+            }
+            return buf
+        }
+        let a = sample(rendered.image), b = sample(thumb)
+        var diffSum = 0.0
+        for i in stride(from: 0, to: a.count, by: 4) {
+            diffSum += abs(Double(a[i]) - Double(b[i]))
+            diffSum += abs(Double(a[i + 1]) - Double(b[i + 1]))
+            diffSum += abs(Double(a[i + 2]) - Double(b[i + 2]))
+        }
+        let mae = diffSum / Double(w * h * 3 * 255)
+        #expect(mae < 0.04)
+    }
 }

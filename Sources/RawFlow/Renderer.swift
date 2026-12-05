@@ -93,7 +93,7 @@ actor Renderer {
     private var fullResRasterCache: (url: URL, raster: RasterSource)?
 
     func defaults(for url: URL) -> Params? {
-        if AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) {
+        if AppModel.isRAW(url), let f = makeRAWFilter(url) {
             var p = Params()
             p.temperature = Double(f.neutralTemperature)
             p.tint = Double(f.neutralTint)
@@ -136,12 +136,21 @@ actor Renderer {
         LensfunDB.shared.match(url: url)?.lensName
     }
 
+    private func makeRAWFilter(_ url: URL) -> CIRAWFilter? {
+        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        if f.isLocalToneMapSupported,
+           let calBE = CameraLookMatcher.shared.calibratedBaselineExposure(for: url, context: ctx) {
+            f.baselineExposure = calBE
+        }
+        return f
+    }
+
     private func previewFilter(_ url: URL) -> CIRAWFilter? {
         if let f = filters[url] {
             order.removeAll { $0 == url }; order.append(url)
             return f
         }
-        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        guard let f = makeRAWFilter(url) else { return nil }
         let long = max(f.nativeSize.width, f.nativeSize.height, 1)
         f.scaleFactor = Float(min(1, Self.previewLongEdge / long))
         filters[url] = f
@@ -152,7 +161,7 @@ actor Renderer {
 
     private func fullResFilter(_ url: URL) -> CIRAWFilter? {
         if let c = fullResCache, c.url == url { return c.filter }
-        guard let f = CIRAWFilter(imageURL: url) else { return nil }
+        guard let f = makeRAWFilter(url) else { return nil }
         f.scaleFactor = 1
         fullResCache = (url, f)
         return f
@@ -516,7 +525,7 @@ actor Renderer {
     func export(url: URL, params: Params, folder: URL, options o: ExportOptions) -> URL? {
         let maskKey = maskCacheKey(url: url, params: params)
         let f: DecodeSource
-        if AppModel.isRAW(url), let rawF = CIRAWFilter(imageURL: url) {
+        if AppModel.isRAW(url), let rawF = makeRAWFilter(url) {
             if o.size != .original && params.guides.isEmpty {
                 let nativeLong = max(rawF.nativeSize.width, rawF.nativeSize.height, 1)
                 let cropMin = max(0.05, min(params.crop.width, params.crop.height))
@@ -1264,7 +1273,7 @@ actor Renderer {
     /// Edited thumbnail from a small decode, not kept in the preview cache.
     func thumbnail(url: URL, params: Params) -> CGImage? {
         let src: DecodeSource
-        if AppModel.isRAW(url), let f = CIRAWFilter(imageURL: url) {
+        if AppModel.isRAW(url), let f = makeRAWFilter(url) {
             let long = max(f.nativeSize.width, f.nativeSize.height, 1)
             f.scaleFactor = Float(min(1, 400 / long))
             f.isDraftModeEnabled = true

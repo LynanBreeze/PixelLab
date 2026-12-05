@@ -314,6 +314,105 @@ final class CameraLookMatcher: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [URL: CameraLookLUT] = [:]
     private var unavailable: Set<URL> = []
+    private var baselineExposureCache: [URL: Float?] = [:]
+
+    /// Detects severe `CIRAWFilter` `baselineExposure` mismatches on Apple ProRAW DNGs
+    /// (e.g. iOS 26.0.1 ProRAWs where applying DNG `BaselineExposure` alongside `ProfileGainTableMap`
+    /// overexposes the RAW decode by 3+ EV relative to the camera's embedded SDR preview).
+    /// Returns a calibrated `baselineExposure` only when the default decode diverges sharply
+    /// from the embedded preview and calibration cuts the error by more than half; otherwise `nil`.
+    func calibratedBaselineExposure(for url: URL, context ctx: CIContext) -> Float? {
+        lock.lock()
+        if let hit = baselineExposureCache[url] { lock.unlock(); return hit }
+        lock.unlock()
+
+        let result = computeCalibratedBaselineExposure(for: url, context: ctx)
+        lock.lock()
+        if baselineExposureCache.count >= 64 { baselineExposureCache.removeAll() }
+        baselineExposureCache[url] = result
+        lock.unlock()
+        return result
+    }
+
+    private func computeCalibratedBaselineExposure(for url: URL, context ctx: CIContext) -> Float? {
+        guard AppModel.isRAW(url),
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let f = CIRAWFilter(imageURL: url),
+              f.isLocalToneMapSupported else { return nil }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 64,
+        ]
+        guard let jpegCG = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else { return nil }
+        let targetW = max(16, jpegCG.width), targetH = max(16, jpegCG.height)
+        let nativeLong = max(f.nativeSize.width, f.nativeSize.height, 1)
+        f.scaleFactor = Float(min(1.0, CGFloat(max(targetW, targetH)) / nativeLong))
+        f.extendedDynamicRangeAmount = 0
+        if f.isHighlightRecoverySupported { f.isHighlightRecoveryEnabled = true }
+        if f.isSharpnessSupported { f.sharpnessAmount = 0 }
+
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let count = targetW * targetH
+        var jpgBuf = [UInt8](repeating: 0, count: count * 4)
+        let drawn: Bool = jpgBuf.withUnsafeMutableBytes { ptr in
+            guard let cgCtx = CGContext(
+                data: ptr.baseAddress, width: targetW, height: targetH,
+                bitsPerComponent: 8, bytesPerRow: targetW * 4, space: p3,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            cgCtx.interpolationQuality = .low
+            cgCtx.draw(jpegCG, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            return true
+        }
+        guard drawn else { return nil }
+
+        var rawBuf = [UInt8](repeating: 0, count: count * 4)
+        func meanAbsError(at be: Float) -> Float {
+            f.baselineExposure = be
+            guard let rawOut = f.outputImage else { return 1.0 }
+            let e = rawOut.extent
+            let scaled = rawOut
+                .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+                .transformed(by: CGAffineTransform(scaleX: CGFloat(targetW) / max(1, e.width),
+                                                   y: CGFloat(targetH) / max(1, e.height)))
+                .cropped(to: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+            ctx.render(scaled, toBitmap: &rawBuf, rowBytes: targetW * 4,
+                       bounds: CGRect(x: 0, y: 0, width: targetW, height: targetH),
+                       format: .RGBA8, colorSpace: p3)
+            var sum: Float = 0
+            for p in 0..<count {
+                let o = p * 4
+                sum += abs(Float(jpgBuf[o]) - Float(rawBuf[o]))
+                sum += abs(Float(jpgBuf[o + 1]) - Float(rawBuf[o + 1]))
+                sum += abs(Float(jpgBuf[o + 2]) - Float(rawBuf[o + 2]))
+            }
+            return sum / Float(count * 3 * 255)
+        }
+
+        let origBE = f.baselineExposure
+        let defErr = meanAbsError(at: origBE)
+        guard defErr >= 0.14 else { return nil }
+
+        let lo = min(0, origBE) - 1.5
+        let hi = max(0, origBE) + 1.5
+        var bestBE = origBE, bestErr = defErr
+        var probe = lo
+        while probe <= hi + 1e-4 {
+            let err = meanAbsError(at: probe)
+            if err < bestErr { bestErr = err; bestBE = probe }
+            probe += 0.5
+        }
+        let fineLo = max(lo, bestBE - 0.5), fineHi = min(hi, bestBE + 0.5)
+        probe = fineLo
+        while probe <= fineHi + 1e-4 {
+            let err = meanAbsError(at: probe)
+            if err < bestErr { bestErr = err; bestBE = probe }
+            probe += 0.1
+        }
+        guard abs(bestBE - origBE) >= 0.6, bestErr < defErr * 0.5 else { return nil }
+        return bestBE
+    }
 
     /// True if the RAW file contains an embedded JPEG preview distinct from decoding the full image.
     static func hasEmbeddedPreview(_ url: URL) -> Bool {
@@ -354,6 +453,10 @@ final class CameraLookMatcher: @unchecked Sendable {
         ]
         guard let jpegCG = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary),
               let f = CIRAWFilter(imageURL: url) else { return nil }
+        if f.isLocalToneMapSupported,
+           let calBE = calibratedBaselineExposure(for: url, context: ctx) {
+            f.baselineExposure = calBE
+        }
 
         let targetW = max(32, jpegCG.width)
         let targetH = max(32, jpegCG.height)
